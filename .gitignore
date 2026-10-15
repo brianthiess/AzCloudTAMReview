@@ -1,0 +1,26 @@
+# macOS and local Python
+.DS_Store
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+
+# Credentials and local config
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+*.p12
+
+# Customer exports and generated reports. These hold spend, subscription
+# names, and resource names and must stay off the repo.
+Data/
+Output/
+*.xlsx
+*.xls
+*.csv
+*Cadence Review*.html
+*Executive Dashboard*
+_preview*

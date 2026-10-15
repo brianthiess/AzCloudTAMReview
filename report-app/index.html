@@ -1,0 +1,622 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Cloud TAM Cadence Report Generator</title>
+    <style>
+        * { box-sizing: border-box; }
+        body {
+            font-family: "Segoe UI", Arial, sans-serif;
+            background: #EEF2F6;
+            color: #1F3B57;
+            margin: 0;
+            padding: 32px 16px;
+        }
+        .card {
+            max-width: 720px;
+            margin: 0 auto;
+            background: #ffffff;
+            border: 1px solid #CBD5E0;
+            border-radius: 10px;
+            overflow: hidden;
+            box-shadow: 0 4px 18px rgba(31,59,87,0.10);
+        }
+        .header {
+            background: #1F3B57;
+            border-bottom: 4px solid #C8102E;
+            padding: 20px 28px;
+            color: #fff;
+        }
+        .header h1 {
+            margin: 0;
+            font-size: 22px;
+            font-weight: 700;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+        .header .cloud { font-size: 24px; color: #7FB4D6; }
+        .header .sub {
+            margin: 6px 0 0 0;
+            font-size: 13px;
+            color: #AFC4D6;
+        }
+        .body { padding: 24px 28px 28px 28px; }
+        .field { margin-bottom: 20px; }
+        .field label.title {
+            display: inline-block;
+            font-weight: 700;
+            font-size: 14px;
+            margin-bottom: 6px;
+        }
+        .tag {
+            display: inline-block;
+            font-size: 10px;
+            font-weight: 600;
+            padding: 2px 8px;
+            border-radius: 10px;
+            margin-left: 8px;
+            vertical-align: middle;
+        }
+        .tag.req { background: #FCE8EA; color: #C0102E; border: 1px solid #E4A9B1; }
+        .tag.opt { background: #EAF1F8; color: #3A6E9E; border: 1px solid #B9CEE0; }
+        input[type="text"], select, input[type="file"] {
+            width: 100%;
+            padding: 10px 12px;
+            font-size: 14px;
+            border: 1px solid #C9D6E3;
+            border-radius: 6px;
+            background: #F7FAFC;
+            color: #1F3B57;
+        }
+        select { background: #EAF2FB; cursor: pointer; }
+        input[type="file"] { padding: 8px; }
+        .hint {
+            display: block;
+            font-size: 12px;
+            color: #8A99A8;
+            margin-top: 5px;
+        }
+        .optional-group {
+            background: #F4F7FA;
+            border: 1px solid #D3DEE8;
+            border-radius: 8px;
+            padding: 18px 20px 6px 20px;
+            margin-bottom: 22px;
+        }
+        .optional-group .group-title {
+            font-weight: 700;
+            font-size: 13px;
+            color: #3A6E9E;
+            margin: 0 0 14px 0;
+        }
+        .checkbox-row {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            font-size: 13px;
+            color: #33475B;
+            margin-bottom: 12px;
+        }
+        .checkbox-row input { width: auto; }
+        button {
+            width: 100%;
+            padding: 14px;
+            font-size: 16px;
+            font-weight: 700;
+            color: #fff;
+            background: #2E5A88;
+            border: 1px solid #24486D;
+            border-radius: 8px;
+            cursor: pointer;
+            transition: background 0.15s;
+        }
+        button:hover:not(:disabled) { background: #24486D; }
+        button:disabled { background: #9DB2C6; border-color: #9DB2C6; cursor: not-allowed; }
+        .banner {
+            margin-top: 18px;
+            padding: 14px 16px;
+            border-radius: 6px;
+            font-size: 13px;
+            display: none;
+            align-items: center;
+            gap: 10px;
+        }
+        .banner.show { display: flex; }
+        .banner.success { background: #E8F5E9; color: #2E7D32; border: 1px solid #A5D6A7; }
+        .banner.error   { background: #FDECEA; color: #C0102E; border: 1px solid #F1B0B7; }
+        .banner.working { background: #EAF2FB; color: #2E5A88; border: 1px solid #B9CEE0; }
+        .spinner {
+            width: 16px; height: 16px;
+            border: 3px solid #B9CEE0;
+            border-top-color: #2E5A88;
+            border-radius: 50%;
+            animation: spin 0.8s linear infinite;
+            flex: 0 0 auto;
+        }
+        @keyframes spin { to { transform: rotate(360deg); } }
+        .dropzone {
+            border: 2px dashed #B9CEE0;
+            border-radius: 10px;
+            background: #F7FAFC;
+            padding: 26px 20px;
+            text-align: center;
+            cursor: pointer;
+            transition: background 0.15s, border-color 0.15s;
+        }
+        .dropzone:hover { background: #EFF5FA; border-color: #7FA8CC; }
+        .dropzone.dragover { background: #E4EFF9; border-color: #2E5A88; }
+        .dropzone .dz-icon { font-size: 26px; color: #7FA8CC; }
+        .dropzone .dz-main {
+            font-size: 14px; font-weight: 600; color: #2E5A88; margin-top: 6px;
+        }
+        .dropzone .dz-sub { font-size: 12px; color: #8A99A8; margin-top: 4px; }
+        .filelist { margin-top: 14px; }
+        .filelist:empty { display: none; }
+        .file-row {
+            display: flex; align-items: center; gap: 9px;
+            font-size: 13px; padding: 7px 10px; border-radius: 6px;
+            background: #F4F7FA; border: 1px solid #E1E9F0; margin-bottom: 6px;
+        }
+        .file-row .mark { flex: 0 0 auto; font-weight: 700; }
+        .file-row.ok .mark { color: #2E7D32; }
+        .file-row.warn .mark { color: #B26A00; }
+        .file-row .what { font-weight: 600; color: #1F3B57; }
+        .file-row .fname {
+            color: #7A8A99; font-size: 12px;
+            overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+        }
+        .file-row .drop-x {
+            margin-left: auto; flex: 0 0 auto; cursor: pointer;
+            color: #9DB2C6; font-size: 15px; padding: 0 4px; border: 0;
+            background: none; width: auto;
+        }
+        .file-row .drop-x:hover { color: #C0102E; background: none; }
+        details.adv {
+            border: 1px solid #D3DEE8; border-radius: 8px;
+            background: #F9FBFD; margin-bottom: 22px;
+        }
+        details.adv > summary {
+            cursor: pointer; padding: 13px 18px;
+            font-size: 13px; font-weight: 700; color: #3A6E9E;
+            list-style: none;
+        }
+        details.adv > summary::-webkit-details-marker { display: none; }
+        details.adv > summary::before { content: "\25B8\00a0\00a0"; }
+        details.adv[open] > summary::before { content: "\25BE\00a0\00a0"; }
+        details.adv > summary:hover { color: #2E5A88; }
+        .adv-body { padding: 4px 18px 2px 18px; }
+        .divider {
+            border: 0; border-top: 1px solid #E1E9F0; margin: 24px 0 22px 0;
+        }
+        .section-label {
+            font-size: 13px; font-weight: 700; color: #3A6E9E;
+            margin: 0 0 4px 0;
+        }
+        .section-note {
+            font-size: 12px; color: #8A99A8; margin: 0 0 12px 0;
+        }
+        .mode-row { display: flex; gap: 22px; font-size: 14px; color: #33475B; }
+        .mode-row input { width: auto; margin-right: 6px; }
+        .inline-row { display: flex; gap: 10px; align-items: flex-start; }
+        .inline-row .grow { flex: 1 1 0; }
+        button.small { width: auto; padding: 10px 18px; font-size: 14px; white-space: nowrap; }
+        input[type="month"] {
+            width: 100%; padding: 9px 12px; font-size: 14px;
+            border: 1px solid #C9D6E3; border-radius: 6px; background: #F7FAFC; color: #1F3B57;
+        }
+        .connect-status { font-size: 12px; margin-top: 8px; color: #33475B; }
+        .connect-status.error { color: #C0102E; }
+        .connect-status.ok { color: #2E7D32; }
+        .connect-status ul { margin: 4px 0 0 18px; padding: 0; color: #5A6B7B; }
+        .notes { margin: 8px 0 0 18px; padding: 0; color: #7A5A00; }
+        .footer {
+            text-align: center;
+            font-size: 11px;
+            color: #94A3B2;
+            margin: 18px auto 0 auto;
+            max-width: 720px;
+        }
+    </style>
+</head>
+<body>
+    <div class="card">
+        <div class="header">
+            <h1><span class="cloud">&#9729;</span> Cloud Cost Dashboard Generator</h1>
+            <p class="sub">Cloud TAM Cadence Report &nbsp;&bull;&nbsp; Azure API &middot; Azure Inscape &middot; Vantage &middot; GCP &middot; AWS</p>
+        </div>
+        <div class="body">
+            <form id="uploadForm">
+
+                <div class="field">
+                    <label class="title" for="customerName">Customer Name</label>
+                    <span class="tag req">required</span>
+                    <input type="text" id="customerName" placeholder="e.g. Contoso Manufacturing" required>
+                </div>
+
+                <div class="field">
+                    <label class="title">Cost Data</label>
+                    <div class="mode-row">
+                        <label><input type="radio" name="costMode" value="file" checked> Upload a cost file</label>
+                        <label><input type="radio" name="costMode" value="azure"> Pull from Azure (customer tenant)</label>
+                    </div>
+                </div>
+
+                <div class="field" id="fileSection">
+                    <label class="title" for="resourcesFile">Cost / Resources File</label>
+                    <span class="tag req">required</span>
+                    <input type="file" id="resourcesFile" accept=".csv,.xlsx,.xls">
+                    <span class="hint">Inscape, Vantage, GCP, or AWS export &mdash; CSV or Azure Portal .xlsx</span>
+                </div>
+
+                <div class="optional-group" id="azureSection" hidden>
+                    <p class="group-title">Customer tenant</p>
+                    <div class="field">
+                        <label class="title" for="tenantId">Tenant ID (GUID)</label>
+                        <span class="tag req">required</span>
+                        <div class="inline-row">
+                            <input type="text" id="tenantId" placeholder="00000000-0000-0000-0000-000000000000">
+                            <button type="button" id="connectBtn" class="small">Connect</button>
+                        </div>
+                        <span class="hint">Signs in with the Azure CLI. A browser window opens the first time for each tenant.</span>
+                        <div id="connectStatus" class="connect-status"></div>
+                    </div>
+                    <div class="inline-row">
+                        <div class="field grow">
+                            <label class="title" for="startMonth">From</label>
+                            <input type="month" id="startMonth">
+                        </div>
+                        <div class="field grow">
+                            <label class="title" for="endMonth">To</label>
+                            <input type="month" id="endMonth">
+                        </div>
+                    </div>
+                    <span class="hint">Costs are pulled for every subscription at the customer's pay-as-you-go rates &mdash; what they see in their own portal. Advisor recommendations and VM inventory are pulled too, unless you drop those files below.</span>
+                </div>
+
+                <hr class="divider">
+
+                <p class="section-label">Add more detail <span class="tag opt">optional</span></p>
+                <p class="section-note">Drop in everything else you exported &mdash; Advisor recommendations, VM inventory, reservations, retirements. Each file is recognised automatically, so the order and the filenames don't matter.</p>
+
+                <div class="dropzone" id="dropzone">
+                    <div class="dz-icon">&#8681;</div>
+                    <div class="dz-main">Drop your Azure exports here</div>
+                    <div class="dz-sub">or click to browse &mdash; add as many as you like</div>
+                    <input type="file" id="extraFiles" accept=".csv" multiple hidden>
+                </div>
+                <div class="filelist" id="filelist"></div>
+
+                <hr class="divider">
+
+                <details class="adv">
+                    <summary>Advanced settings</summary>
+                    <div class="adv-body">
+                        <div class="field">
+                            <label class="title" for="cloudSource">Cloud Source</label>
+                            <select id="cloudSource">
+                                <option value="auto" selected>Auto-detect (recommended)</option>
+                                <option value="inscape">Azure &ndash; Inscape CSV</option>
+                                <option value="vantage">Azure &ndash; Vantage CSV</option>
+                                <option value="gcp">GCP CSV</option>
+                                <option value="aws">AWS CSV</option>
+                                <option value="xlsx">Azure Portal pivot (XLSX)</option>
+                            </select>
+                            <span class="hint">Detected from the file's columns. Override only if the detection is wrong.</span>
+                        </div>
+
+                        <div class="field">
+                            <label class="title" for="savingsPlanFile">Savings Plan File</label>
+                            <input type="file" id="savingsPlanFile" accept=".csv">
+                            <span class="hint">Azure Inscape only.</span>
+                        </div>
+
+                        <div class="checkbox-row">
+                            <input type="checkbox" id="includeCommitments">
+                            <label for="includeCommitments">Include Databricks commitments (one-time spend) &mdash; off by default</label>
+                        </div>
+
+                        <div class="field">
+                            <label class="title" for="recTypes">Recommendation Type Filter</label>
+                            <input type="text" id="recTypes" placeholder="e.g. Savings Plans, VM Reservations">
+                            <span class="hint">Limit the recommendation tabs to these Advisor categories. Leave blank to include every type found &mdash; recommended.</span>
+                        </div>
+                    </div>
+                </details>
+
+                <button type="submit" id="generateBtn">&#9881;&nbsp; Generate Dashboard</button>
+            </form>
+
+            <div id="status" class="banner"></div>
+        </div>
+    </div>
+    <p class="footer">Files are processed locally and are not stored. Filenames don't matter &mdash; the cloud is detected from the file's columns.</p>
+
+<script>
+// Same-origin: the page and the generator are served by the same local
+// server (server.py), so no cross-origin setup is needed.
+const GENERATE_URL = "/generate";
+const IDENTIFY_URL = "/identify";
+const AZURE_GENERATE_URL = "/generate-from-azure";
+
+const form = document.getElementById("uploadForm");
+const statusBox = document.getElementById("status");
+const generateBtn = document.getElementById("generateBtn");
+const dropzone = document.getElementById("dropzone");
+const extraInput = document.getElementById("extraFiles");
+const filelist = document.getElementById("filelist");
+
+// Files the user has added, kept here so we can add to them across several
+// drops and remove individual ones. A FileList is read-only, so the page
+// cannot use the input element as the store.
+let extraFiles = [];
+
+function showBanner(kind, html) {
+    statusBox.className = "banner show " + kind;
+    statusBox.innerHTML = html;
+}
+function clearBanner() { statusBox.className = "banner"; statusBox.innerHTML = ""; }
+
+function escapeHtml(text) {
+    return String(text).replace(/[&<>"']/g, c => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+    }[c]));
+}
+
+// ---- adding and removing files ------------------------------------------
+function addFiles(fileArray) {
+    for (const f of fileArray) {
+        const already = extraFiles.some(
+            e => e.name === f.name && e.size === f.size);
+        if (!already) { extraFiles.push(f); }
+    }
+    renderFiles();
+    identifyFiles();
+}
+
+function removeFile(index) {
+    extraFiles.splice(index, 1);
+    renderFiles();
+    identifyFiles();
+}
+
+// Shown immediately on drop; the server's answer refines it a moment later.
+function renderFiles(identified) {
+    filelist.innerHTML = "";
+    extraFiles.forEach((f, i) => {
+        const info = identified ? identified[f.name] : undefined;
+        const known = info !== undefined;
+        const row = document.createElement("div");
+        row.className = "file-row " + (identified ? (known ? "ok" : "warn") : "ok");
+        row.innerHTML =
+            '<span class="mark">' +
+            (identified ? (known ? "&#10003;" : "!") : "&#8226;") + "</span>" +
+            '<span class="what">' +
+            (identified ? (known ? escapeHtml(info) : "Not recognised") : "Reading\u2026") +
+            "</span>" +
+            '<span class="fname">' + escapeHtml(f.name) + "</span>";
+        const x = document.createElement("button");
+        x.type = "button";
+        x.className = "drop-x";
+        x.innerHTML = "&times;";
+        x.title = "Remove";
+        x.addEventListener("click", () => removeFile(i));
+        row.appendChild(x);
+        filelist.appendChild(row);
+    });
+}
+
+// Ask the server what each file is, so the user sees which tabs they will
+// get before committing to a build.
+let identifySeq = 0;
+async function identifyFiles() {
+    if (!extraFiles.length) { return; }
+    const mySeq = ++identifySeq;
+    const fd = new FormData();
+    for (const f of extraFiles) { fd.append("extra_files", f); }
+    try {
+        const res = await fetch(IDENTIFY_URL, { method: "POST", body: fd });
+        if (!res.ok) { return; }
+        const data = await res.json();
+        if (mySeq !== identifySeq) { return; }   // a newer drop won
+        const map = {};
+        for (const group of (data.recognised || [])) {
+            const many = group.files.length > 1;
+            group.files.forEach((name, n) => {
+                map[name] = group.label + (many ? " (" + (n + 1) + " of " +
+                                                 group.files.length + ")" : "");
+            });
+        }
+        renderFiles(map);
+    } catch (err) {
+        /* Identification is a convenience; the build still works without it. */
+    }
+}
+
+// ---- drop zone -----------------------------------------------------------
+dropzone.addEventListener("click", () => extraInput.click());
+extraInput.addEventListener("change", () => {
+    addFiles(Array.from(extraInput.files));
+    extraInput.value = "";
+});
+["dragenter", "dragover"].forEach(evt => {
+    dropzone.addEventListener(evt, e => {
+        e.preventDefault();
+        dropzone.classList.add("dragover");
+    });
+});
+["dragleave", "drop"].forEach(evt => {
+    dropzone.addEventListener(evt, e => {
+        e.preventDefault();
+        dropzone.classList.remove("dragover");
+    });
+});
+dropzone.addEventListener("drop", e => {
+    if (e.dataTransfer && e.dataTransfer.files) {
+        addFiles(Array.from(e.dataTransfer.files));
+    }
+});
+// Dropping anywhere else on the page should not navigate away from it.
+["dragover", "drop"].forEach(evt =>
+    window.addEventListener(evt, e => e.preventDefault()));
+
+// ---- cost source: file upload or Azure pull ------------------------------
+const fileSection = document.getElementById("fileSection");
+const azureSection = document.getElementById("azureSection");
+const tenantInput = document.getElementById("tenantId");
+const connectBtn = document.getElementById("connectBtn");
+const connectStatus = document.getElementById("connectStatus");
+const startMonth = document.getElementById("startMonth");
+const endMonth = document.getElementById("endMonth");
+
+function costMode() {
+    return document.querySelector('input[name="costMode"]:checked').value;
+}
+document.querySelectorAll('input[name="costMode"]').forEach(r =>
+    r.addEventListener("change", () => {
+        const azure = costMode() === "azure";
+        fileSection.hidden = azure;
+        azureSection.hidden = !azure;
+    }));
+
+function monthValue(d) {
+    return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0");
+}
+(function defaultMonths() {
+    const now = new Date();
+    endMonth.value = monthValue(new Date(now.getFullYear(), now.getMonth() - 1, 1));
+    startMonth.value = monthValue(new Date(now.getFullYear(), now.getMonth() - 12, 1));
+})();
+
+function setConnectStatus(kind, html) {
+    connectStatus.className = "connect-status " + kind;
+    connectStatus.innerHTML = html;
+}
+
+connectBtn.addEventListener("click", async () => {
+    const tenant = tenantInput.value.trim();
+    if (!tenant) { setConnectStatus("error", "Enter the customer's tenant ID first."); return; }
+    connectBtn.disabled = true;
+    setConnectStatus("", '<span class="spinner" style="display:inline-block;vertical-align:middle"></span>&nbsp; Connecting&hellip; finish the sign-in in the browser window if one opens.');
+    try {
+        const res = await fetch("/azure/connect", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ tenant_id: tenant })
+        });
+        const data = await res.json();
+        if (!data.ok) { setConnectStatus("error", "&#9888;&nbsp; " + escapeHtml(data.message)); return; }
+        const subs = data.subscriptions || [];
+        const list = subs.slice(0, 12).map(s =>
+            "<li>" + escapeHtml(s.name) +
+            (s.type ? " &mdash; " + escapeHtml(s.type) : "") +
+            (s.id ? " &mdash; " + escapeHtml(s.id) : "") +
+            (s.state && s.state !== "Enabled" ? " (" + escapeHtml(s.state) + ")" : "") + "</li>").join("");
+        const more = subs.length > 12 ? "<li>&hellip; and " + (subs.length - 12) + " more</li>" : "";
+        setConnectStatus(subs.length ? "ok" : "error",
+            (subs.length ? "&#10003;&nbsp; Connected &mdash; " : "&#9888;&nbsp; Connected, but ") +
+            subs.length + " subscription" + (subs.length === 1 ? "" : "s") + " visible" +
+            (subs.length ? ":" : " &mdash; check your access to this tenant.") +
+            (list ? "<ul>" + list + more + "</ul>" : ""));
+    } catch (err) {
+        setConnectStatus("error", "&#9888;&nbsp; Couldn't reach the report generator.");
+    } finally {
+        connectBtn.disabled = false;
+    }
+});
+
+function notesHtml(response) {
+    try {
+        const notes = JSON.parse(response.headers.get("X-Report-Notes") || "[]");
+        if (!notes.length) { return ""; }
+        return '<div><b>Worth checking:</b><ul class="notes">' +
+               notes.map(n => "<li>" + escapeHtml(n) + "</li>").join("") + "</ul></div>";
+    } catch (e) { return ""; }
+}
+
+// ---- generate ------------------------------------------------------------
+form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    clearBanner();
+
+    const customerName = document.getElementById("customerName").value.trim();
+    const resourcesFile = document.getElementById("resourcesFile").files[0];
+    const savingsPlanFile = document.getElementById("savingsPlanFile").files[0];
+    const includeCommitments = document.getElementById("includeCommitments").checked;
+    const cloudSource = document.getElementById("cloudSource").value;
+    const recTypes = document.getElementById("recTypes").value.trim();
+    const fromAzure = costMode() === "azure";
+
+    if (!customerName) {
+        showBanner("error", "&#9888;&nbsp; Please enter a customer name.");
+        return;
+    }
+    if (!fromAzure && !resourcesFile) {
+        showBanner("error", "&#9888;&nbsp; Please choose a cost / resources file.");
+        return;
+    }
+    if (fromAzure && !tenantInput.value.trim()) {
+        showBanner("error", "&#9888;&nbsp; Please enter the customer's tenant ID.");
+        return;
+    }
+    if (fromAzure && (!startMonth.value || !endMonth.value || startMonth.value > endMonth.value)) {
+        showBanner("error", "&#9888;&nbsp; Choose a From month on or before the To month.");
+        return;
+    }
+
+    const formData = new FormData();
+    formData.append("customer_name", customerName);
+    if (fromAzure) {
+        formData.append("tenant_id", tenantInput.value.trim());
+        formData.append("start_month", startMonth.value);
+        formData.append("end_month", endMonth.value);
+    } else {
+        formData.append("resources_file", resourcesFile);
+        formData.append("cloud_source", cloudSource);
+        if (savingsPlanFile) { formData.append("savingsplan_file", savingsPlanFile); }
+    }
+    formData.append("include_commitments", includeCommitments ? "true" : "false");
+    if (recTypes) { formData.append("rec_types", recTypes); }
+    for (const f of extraFiles) { formData.append("extra_files", f); }
+
+    generateBtn.disabled = true;
+    showBanner("working", '<span class="spinner"></span> ' + (fromAzure
+        ? "Pulling costs from every subscription and building the report&hellip; this can take a few minutes for large tenants."
+        : "Generating your report&hellip; this can take up to a minute for large files."));
+
+    try {
+        const response = await fetch(fromAzure ? AZURE_GENERATE_URL : GENERATE_URL, {
+            method: "POST",
+            body: formData
+        });
+
+        if (!response.ok) {
+            let detail = "";
+            try { detail = (await response.text()).trim(); } catch (e) { }
+            throw new Error(detail || "The report could not be generated.");
+        }
+
+        const blob = await response.blob();
+        const url = window.URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = customerName + "_Dashboard.xlsx";
+        a.click();
+        window.URL.revokeObjectURL(url);
+
+        showBanner("success", '<div>&#10003;&nbsp; Report generated &mdash; ' +
+                   escapeHtml(customerName) + '_Dashboard.xlsx downloaded.' +
+                   notesHtml(response) + "</div>");
+    } catch (err) {
+        const offline = (err instanceof TypeError);
+        showBanner("error", '&#9888;&nbsp; ' + (offline
+            ? "Couldn't reach the report generator. It may have closed \u2014 start it again, then retry."
+            : escapeHtml(err.message)));
+    } finally {
+        generateBtn.disabled = false;
+    }
+});
+</script>
+</body>
+</html>

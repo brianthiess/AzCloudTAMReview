@@ -1,0 +1,13 @@
+# Python environments
+.venv/
+venv/
+env/
+
+# Byte-compiled files
+__pycache__/
+*.py[cod]
+
+# Customer data and generated reports
+Data/
+Output/
+*.xlsx
