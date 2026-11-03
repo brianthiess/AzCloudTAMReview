@@ -191,6 +191,49 @@ def _talking_points(months, resource_rows, extras, today):
     return points
 
 
+def _fits_column(blocks):
+    """A chart or table is short enough to share a slide with another one."""
+    weight = 0
+    for block in blocks or []:
+        kind = block.get("type")
+        if kind == "table":
+            count = len(block.get("rows") or [])
+            if count > 10:
+                return False
+            weight += count
+        elif kind in ("bars", "vbars"):
+            count = len(block.get("pairs") or [])
+            if count > 10:
+                return False
+            weight += count
+        elif kind in ("lede", "kpi"):
+            weight += 1
+        else:
+            return False
+    return weight > 0
+
+
+def _pair_slides(items):
+    """Place two short slides from the same section side by side."""
+    paired, index = [], 0
+    while index < len(items):
+        current = items[index]
+        nxt = items[index + 1] if index + 1 < len(items) else None
+        if nxt and current[2] == nxt[2] and _fits_column(current[5]) and _fits_column(nxt[5]):
+            sid, title, kicker, body, _subtitle, blocks = current
+            sid2, title2, _kicker, body2, _subtitle2, blocks2 = nxt
+            html = (f'<div class="split"><div><div class="cap">{_esc(title)}</div>{body}</div>'
+                    f'<div><div class="cap" id="{_esc(sid2)}">{_esc(title2)}</div>{body2}</div></div>')
+            paired.append((sid, f"{title} and {title2}", kicker, html, "", [{
+                "type": "columns", "left_title": title, "right_title": title2,
+                "left": blocks, "right": blocks2}]))
+            index += 2
+        else:
+            paired.append(current)
+            index += 1
+    return paired
+
+
 def _csv_rows(path):
     fields, rows = _read_csv(path)
     return fields or [], rows or []
@@ -220,6 +263,7 @@ def _build_slides(customer, period_label, months, resource_rows, today=None,
     # Optional slides are recorded first so the summary can link to them.
     extras = []
     optional = []
+    savings_kpi = None
 
     fields, rows = _csv_rows(forecast_csv)
     if rows:
@@ -280,14 +324,8 @@ def _build_slides(customer, period_label, months, resource_rows, today=None,
                     total_save += value
                     count += 1
         if count:
-            sub = (f"{count} Advisor cost recommendation(s), at retail prices. "
-                   "The workbook lists each one.")
-            body = (f'<div class="kpi"><div class="kpi-l">Potential annual savings</div>'
-                    f'<div class="kpi-v">{_esc(_money(total_save))}</div>'
-                    f'<div class="kpi-s">{_esc(sub)}</div></div>')
-            optional.append(("optimization", "Optimization", "Savings", body, "Advisor recommendations", [
-                {"type": "kpi", "label": "Potential annual savings", "value": _money(total_save),
-                 "sub": sub}]))
+            sub = f"{count} Advisor recommendation(s)"
+            savings_kpi = ("Potential annual savings", _money(total_save), sub, "")
             extras.append(("Savings", f"Advisor lists {count} cost recommendation(s) worth up to "
                                       f"{_money(total_save)} a year.", "optimization"))
     elif rows:
@@ -295,13 +333,8 @@ def _build_slides(customer, period_label, months, resource_rows, today=None,
                    "Potential annual savings")
         total_save = sum(_num(row.get(col)) or 0 for row in rows) if col else 0
         if total_save:
-            sub = (f"{len(rows)} Advisor cost recommendation(s). The workbook lists each one.")
-            body = (f'<div class="kpi"><div class="kpi-l">Potential annual savings</div>'
-                    f'<div class="kpi-v">{_esc(_money(total_save))}</div>'
-                    f'<div class="kpi-s">{_esc(sub)}</div></div>')
-            optional.append(("optimization", "Optimization", "Savings", body, "", [
-                {"type": "kpi", "label": "Potential annual savings", "value": _money(total_save),
-                 "sub": sub}]))
+            sub = f"{len(rows)} Advisor recommendation(s)"
+            savings_kpi = ("Potential annual savings", _money(total_save), sub, "")
             extras.append(("Savings", f"Advisor lists {len(rows)} cost recommendation(s) worth up to "
                                       f"{_money(total_save)} a year.", "optimization"))
 
@@ -401,9 +434,10 @@ def _build_slides(customer, period_label, months, resource_rows, today=None,
         items.append(f'<li><span class="area {klass}">{_esc(area)}</span>'
                      f'<span class="tp">{_esc(text)}</span>'
                      f'<a class="goto" href="#{_esc(goto)}" data-goto="{_esc(goto)}">Open →</a></li>')
-    deck.add("Executive summary", "Executive summary", f'<ul class="talking">{"".join(items)}</ul>',
-             "Executive summary", period_label,
-             [{"type": "points", "items": [{"area": area, "text": text} for area, text, _ in points]}])
+    summary_html = f'<ul class="talking">{"".join(items)}</ul>'
+    summary_blocks = [{"type": "points", "items": [{"area": area, "text": text} for area, text, _ in points]}]
+    deck.add("Executive summary", "Executive summary", summary_html,
+             "Executive summary", period_label, summary_blocks)
 
     resource_pairs = []
     for row in resource_rows:
@@ -417,11 +451,23 @@ def _build_slides(customer, period_label, months, resource_rows, today=None,
         shown = resource_pairs[:top_n]
         headers = ["Resource", "Subscription / resource group", latest.label]
         table_rows = [[name, where, _money(cost)] for cost, name, where in shown]
-        deck.add(f"Top {len(shown)} resources in {latest.label}", "Executive summary",
-                 _table(headers, table_rows, numeric={2}), "Executive summary",
-                 blocks=[{"type": "table", "headers": headers, "rows": table_rows, "numeric": [2]}])
-        deck.slides[-1]["id"] = "top-resources"
-        deck._ids.add("top-resources")
+        table_html = _table(headers, table_rows, numeric={2})
+        table_block = {"type": "table", "headers": headers, "rows": table_rows, "numeric": [2]}
+        caption = f"Top {len(shown)} resources in {latest.label}"
+        # A short list sits beside the talking points. A long one keeps its own slide.
+        if len(shown) <= 12:
+            deck.slides[-1]["body"] = (
+                f'<div class="split"><div>{summary_html}</div>'
+                f'<div><div class="cap" id="top-resources">{_esc(caption)}</div>{table_html}</div></div>')
+            deck.slides[-1]["blocks"] = [{"type": "columns", "left_title": "",
+                                          "right_title": caption, "left": summary_blocks,
+                                          "right": [table_block]}]
+            deck._ids.add("top-resources")
+        else:
+            deck.add(caption, "Executive summary", table_html, "Executive summary",
+                     blocks=[table_block])
+            deck.slides[-1]["id"] = "top-resources"
+            deck._ids.add("top-resources")
 
     first = months[0]
     growth = ((latest.computed_total - first.computed_total) / first.computed_total * 100
@@ -436,30 +482,34 @@ def _build_slides(customer, period_label, months, resource_rows, today=None,
                         f"vs. {first.label}", "up" if growth > 0 else "down" if growth < 0 else ""))
     if top_cat:
         kpis.append(("Top category", top_cat, _money(cats[top_cat]), ""))
-    cards = "".join(
-        f'<div class="kpi {klass}"><div class="kpi-l">{_esc(label)}</div>'
-        f'<div class="kpi-v">{_esc(value)}</div><div class="kpi-s">{_esc(sub)}</div></div>'
-        for label, value, sub, klass in kpis)
-    deck.add("Executive dashboard", "Overview", f'<div class="kpi-grid">{cards}</div>',
+    if savings_kpi:
+        kpis.append(savings_kpi)
+    cards = []
+    for label, value, sub, klass in kpis:
+        anchor = ' id="optimization"' if label == "Potential annual savings" else ""
+        cards.append(f'<div class="kpi {klass}"{anchor}><div class="kpi-l">{_esc(label)}</div>'
+                     f'<div class="kpi-v">{_esc(value)}</div><div class="kpi-s">{_esc(sub)}</div></div>')
+    month_pairs = [(m.label.replace(" 20", " "), m.computed_total) for m in months]
+    cat_pairs = sorted(cats.items(), key=lambda kv: -kv[1])[:10]
+    month_block = {"type": "vbars", "caption": "Total by month",
+                   "pairs": [(label, value, _money(value)) for label, value in month_pairs]}
+    cat_block = {"type": "bars", "caption": "Top categories for the period",
+                 "pairs": [(label, value, _money(value)) for label, value in cat_pairs]}
+    charts = (
+        '<div class="split">'
+        '<div class="panel"><div class="cap" id="monthly-costs">Total by month</div>'
+        + _vbars(month_pairs, width=540, height=280) + "</div>"
+        '<div class="panel"><div class="cap" id="categories">Top categories for the period</div>'
+        + _bars(cat_pairs, width=520, label_w=150, bar_max=220) + "</div></div>")
+    deck.add("Executive dashboard", "Overview",
+             f'<div class="kpi-grid">{"".join(cards)}</div>{charts}',
              "Overview", f"Reporting period: {period_label}",
              [{"type": "kpis", "cards": [{"label": label, "value": value, "sub": sub, "tone": klass}
-                                         for label, value, sub, klass in kpis]}])
-
-    month_pairs = [(m.label.replace(" 20", " "), m.computed_total) for m in months]
-    deck.add("Monthly costs", "Overview",
-             '<div class="panel"><div class="cap">Total by month</div>' + _vbars(month_pairs) + "</div>",
-             "Overview", "Monthly cloud cost",
-             [{"type": "vbars", "caption": "Total by month",
-               "pairs": [(label, value, _money(value)) for label, value in month_pairs]}])
-    deck.slides[-1]["id"] = "monthly-costs"
-
-    cat_pairs = sorted(cats.items(), key=lambda kv: -kv[1])[:10]
-    deck.add("Categories", "Overview",
-             '<div class="panel"><div class="cap">Top categories for the period</div>'
-             + _bars(cat_pairs) + "</div>", "Overview",
-             blocks=[{"type": "bars", "caption": "Top categories for the period",
-                      "pairs": [(label, value, _money(value)) for label, value in cat_pairs]}])
-    deck.slides[-1]["id"] = "categories"
+                                         for label, value, sub, klass in kpis]},
+              {"type": "columns", "left_title": "Total by month",
+               "right_title": "Top categories for the period",
+               "left": [month_block], "right": [cat_block]}])
+    deck._ids.update(("monthly-costs", "categories", "optimization"))
 
     by_sub = defaultdict(float)
     by_group = defaultdict(lambda: defaultdict(float))
@@ -471,11 +521,10 @@ def _build_slides(customer, period_label, months, resource_rows, today=None,
         by_group[sub][group] += cost
     if by_sub:
         sub_pairs = sorted(by_sub.items(), key=lambda kv: -kv[1])[:10]
-        deck.add("Subscriptions", "Spend",
-                 '<div class="panel"><div class="cap">Top subscriptions for the period</div>'
-                 + _bars(sub_pairs) + "</div>", "Spend",
-                 blocks=[{"type": "bars", "caption": "Top subscriptions for the period",
-                          "pairs": [(label, value, _money(value)) for label, value in sub_pairs]}])
+        sub_html = ('<div class="panel"><div class="cap">Top subscriptions for the period</div>'
+                    + _bars(sub_pairs, width=520, label_w=150, bar_max=220) + "</div>")
+        sub_block = {"type": "bars", "caption": "Top subscriptions for the period",
+                     "pairs": [(label, value, _money(value)) for label, value in sub_pairs]}
         group_rows = []
         for sub, _cost in sorted(by_sub.items(), key=lambda kv: -kv[1])[:12]:
             group_rows.append(("grp", [sub, _money(by_sub[sub])]))
@@ -500,10 +549,26 @@ def _build_slides(customer, period_label, months, resource_rows, today=None,
             table += (f'<button type="button" class="more-btn" data-for="{ident}" '
                       f'data-n="{len(html_rows)}">Show all {len(html_rows)} rows</button>')
         table += "</div>"
-        deck.add("Resource groups", "Spend", table, "Spend", "Spend by subscription, then resource group",
-                 [{"type": "table", "headers": headers,
-                   "rows": [cells for _, cells in html_rows], "numeric": [1],
-                   "bold": [i for i, (kind, _) in enumerate(html_rows) if kind == "grp"]}])
+        group_block = {"type": "table", "headers": headers,
+                       "rows": [cells for _, cells in html_rows], "numeric": [1],
+                       "bold": [i for i, (kind, _) in enumerate(html_rows) if kind == "grp"]}
+        # A short group list shares the subscription chart. A long one needs the full slide.
+        if len(html_rows) <= 10:
+            deck.add("Subscriptions and resource groups", "Spend",
+                     f'<div class="split"><div>{sub_html}</div><div>{table}</div></div>',
+                     "Spend", "Spend by subscription, then resource group",
+                     [{"type": "columns", "left_title": "Top subscriptions",
+                       "right_title": "Resource groups", "left": [sub_block],
+                       "right": [group_block]}])
+            deck.slides[-1]["id"] = "subscriptions"
+            deck._ids.add("resource-groups")
+        else:
+            deck.add("Subscriptions", "Spend", sub_html, "Spend",
+                     blocks=[sub_block])
+            deck.slides[-1]["id"] = "subscriptions"
+            deck.add("Resource groups", "Spend", table, "Spend",
+                     "Spend by subscription, then resource group", [group_block])
+            deck.slides[-1]["id"] = "resource-groups"
 
     if len(months) > 1:
         prev = months[-2]
@@ -531,7 +596,7 @@ def _build_slides(customer, period_label, months, resource_rows, today=None,
                    "right": [(label, value, _money(value)) for label, value in decreases]}])
         deck.slides[-1]["id"] = "cost-movers"
 
-    for sid, title, kicker, body, subtitle, blocks in optional:
+    for sid, title, kicker, body, subtitle, blocks in _pair_slides(optional):
         deck.add(title, kicker, body, kicker if kicker != "Savings" else "Savings", subtitle, blocks)
         deck.slides[-1]["id"] = sid
 
@@ -580,7 +645,8 @@ def _build_slides(customer, period_label, months, resource_rows, today=None,
 
 
 def _emit_html(path, ordered, customer):
-    logo_red = _logo("cdw-c-2023-rgb.png")
+    raw = _logo("cdw-c-2023-rgb.png")
+    logo_red = f'<img class="logo logo-red" src="{raw}" alt="CDW">' if raw else ""
     frames, menu = [], []
     for index, slide in enumerate(ordered, start=1):
         kind = slide.get("kind") or ""
@@ -687,6 +753,10 @@ a{{color:{red}}}
 .cap{{font-weight:700;color:{ink};margin:6px 0 6px;font-size:14px}}
 .panel{{background:#fafafa;border:1px solid #eee;border-radius:6px;padding:10px 12px;margin-bottom:12px}}
 .split{{display:grid;grid-template-columns:1fr 1fr;gap:18px;align-items:start}}
+.split > *{{min-width:0}}
+.split .talking li{{grid-template-columns:88px minmax(0,1fr) 64px;gap:8px;font-size:13px}}
+.split .talking .tp{{min-width:0}}
+.split .talking .goto{{white-space:nowrap}}
 table.dt{{border-collapse:collapse;width:100%;font-size:12.5px}}
 table.dt th{{background:{ink};color:#fff;text-align:left;padding:6px 8px;font-weight:600;white-space:nowrap}}
 table.dt td{{padding:5px 8px;border-bottom:1px solid #eee;vertical-align:top}}
@@ -697,7 +767,7 @@ tr.more{{display:none}}
 .tbl-wrap.expanded tr.more{{display:table-row}}
 .more-btn{{margin-top:6px;background:#fff;border:1px solid {red};color:{red};border-radius:14px;padding:4px 14px;font-size:12px;cursor:pointer}}
 .more-btn:hover{{background:{red};color:#fff}}
-.kpi-grid{{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:12px}}
+.kpi-grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;margin-bottom:12px}}
 .kpi{{background:#fff;border:1px solid #e6e6e6;border-top:4px solid {red};border-radius:6px;padding:9px 12px}}
 .kpi-l{{font-size:11.5px;text-transform:uppercase;letter-spacing:.06em;color:#777;font-weight:600}}
 .kpi-v{{font-size:24px;font-weight:700;color:{ink};margin-top:2px}}
@@ -765,7 +835,14 @@ svg .vl{{font-size:11.5px;fill:#222;font-weight:600}}
   var counter=d.getElementById('counter'), bar=d.getElementById('progress'), menu=d.getElementById('menu');
   var links=[].slice.call(menu.querySelectorAll('a[data-goto]'));
   function fit(){{ var s=Math.min(innerWidth/W, innerHeight/H)*0.96; root.style.setProperty('--s', s); }}
-  function idx(id){{ for(var i=0;i<frames.length;i++){{ if(frames[i].id===id) return i; }} return -1; }}
+  function idx(id){{
+    if(!id) return -1;
+    for(var i=0;i<frames.length;i++){{
+      if(frames[i].id===id) return i;
+      if(/^[A-Za-z0-9_-]+$/.test(id) && frames[i].querySelector('#'+id)) return i;
+    }}
+    return -1;
+  }}
   function show(i){{
     i=Math.max(0, Math.min(frames.length-1, i));
     frames[cur].classList.remove('active');

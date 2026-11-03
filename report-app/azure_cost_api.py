@@ -555,9 +555,21 @@ def abort(cancel):
             pass
 
 
+def _usable_url(url):
+    """Percent-encode spaces and other characters urllib refuses.
+
+    Advisor's next page link leaves the filter unencoded, as in
+    ``$filter=Category eq 'Cost'``. The spaces make urllib reject the URL
+    and stop the report.
+    """
+    return "".join(urllib.parse.quote(ch) if ord(ch) <= 32 or ord(ch) == 127 else ch
+                   for ch in url)
+
+
 def _request(session, method, url, body=None, what=""):
     if not url.startswith("http"):
         url = ARM + url
+    url = _usable_url(url)
     data = json.dumps(body).encode("utf-8") if body is not None else None
     for attempt in range(MAX_RETRIES + 1):
         _raise_if_cancelled(session)
@@ -590,6 +602,8 @@ def _request(session, method, url, body=None, what=""):
                 _wait(session, delay)
                 continue
             raise ApiHttpError(exc.code, _error_message(exc))
+        except http.client.InvalidURL as exc:
+            raise AzureApiError(f"Azure returned a page link that could not be followed: {exc}")
         except (urllib.error.URLError, OSError, ValueError) as exc:
             if _cancelled(session):
                 raise Cancelled("Cancelled.")

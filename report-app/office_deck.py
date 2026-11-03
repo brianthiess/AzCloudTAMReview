@@ -122,8 +122,12 @@ def write_pdf(path, slides, customer):
         if not pairs:
             return y
         peak = max(abs(value) for _, value, _ in pairs) or 1
-        label_w, row_h = 168, 18
-        bar_max = plot_w - label_w - 78
+        pdf.setFont("Helvetica-Bold", 9)
+        value_w = max((pdf.stringWidth(str(shown), "Helvetica-Bold", 9) for _, _, shown in pairs),
+                      default=48)
+        label_w = 110 if plot_w < 520 else 168
+        row_h = 16 if plot_w < 520 else 18
+        bar_max = max(36, plot_w - label_w - value_w - 14)
         for label, value, shown in pairs:
             y -= row_h
             pdf.setFillColor(HexColor("#333333"))
@@ -211,6 +215,41 @@ def write_pdf(path, slides, customer):
             pdf.drawString(x + 12, cursor, line)
             cursor -= 13
         return y - box_h - 10
+
+    def paint_simple(blocks, x, y, w, title=""):
+        """Draw a short chart or table into one column. Returns the new y."""
+        if title:
+            pdf.setFillColor(ink)
+            pdf.setFont("Helvetica-Bold", 11)
+            pdf.drawString(x, y - 2, str(title)[:52])
+            y -= 16
+        for block in blocks or []:
+            kind = block.get("type")
+            if kind == "lede":
+                y = lede(block.get("text") or "", x, y, w)
+            elif kind == "bars":
+                y = bars(block.get("pairs") or [], x, y, w)
+            elif kind == "vbars":
+                y = vbars(block.get("pairs") or [], x, y, w, 168)
+            elif kind == "table":
+                y = table(block, x, y, w)
+            elif kind == "points":
+                for item in block.get("items") or []:
+                    pdf.setFillColor(red if item.get("area") in ("Spend", "Trend") else ink)
+                    pdf.roundRect(x, y - 14, 64, 14, 2, fill=1, stroke=0)
+                    pdf.setFillColor(white)
+                    pdf.setFont("Helvetica-Bold", 7)
+                    pdf.drawCentredString(x + 32, y - 10, (item.get("area") or "")[:10].upper())
+                    pdf.setFillColor(ink)
+                    pdf.setFont("Helvetica", 9)
+                    lines = wrap(item.get("text") or "", "Helvetica", 9, w - 74)
+                    pdf.drawString(x + 70, y - 10, lines[0] if lines else "")
+                    y -= 16
+                    for extra in lines[1:2]:
+                        pdf.drawString(x + 70, y - 2, extra)
+                        y -= 11
+                    y -= 2
+        return y
 
     for number, slide in enumerate(slides, start=1):
         if slide.get("kind") == "title":
@@ -305,12 +344,19 @@ def write_pdf(path, slides, customer):
                     pdf.drawString(left + 14, cursor, line)
                     cursor -= 12
                 y -= 124
+            elif kind == "columns":
+                gap = 18
+                half = (plot_w - gap) / 2
+                left_y = paint_simple(block.get("left"), left, y, half, block.get("left_title") or "")
+                right_y = paint_simple(block.get("right"), left + half + gap, y, half,
+                                       block.get("right_title") or "")
+                y = min(left_y, right_y) - 6
             elif kind == "kpis":
                 cards = block.get("cards") or []
-                cols = 3
+                cols = min(len(cards), 6) if len(cards) >= 4 else max(min(3, len(cards)), 1)
                 gap = 10
                 card_w = (plot_w - gap * (cols - 1)) / cols
-                card_h = 78
+                card_h = 62 if cols >= 4 else 78
                 for i, card in enumerate(cards):
                     col, row = i % cols, i // cols
                     cx = left + col * (card_w + gap)
@@ -330,7 +376,11 @@ def write_pdf(path, slides, customer):
                     pdf.drawString(cx + 10, cy + 28, str(card.get("value") or "")[:28])
                     pdf.setFillColor(HexColor("#888888"))
                     pdf.setFont("Helvetica", 8)
-                    pdf.drawString(cx + 10, cy + 12, str(card.get("sub") or "")[:40])
+                    sub = str(card.get("sub") or "")
+                    limit = card_w - 18
+                    while sub and pdf.stringWidth(sub, "Helvetica", 8) > limit and len(sub) > 1:
+                        sub = sub[:-1]
+                    pdf.drawString(cx + 10, cy + 12, sub)
                 rows_n = (len(cards) + cols - 1) // cols
                 y -= rows_n * (card_h + gap) + 6
             elif kind == "points":
@@ -621,11 +671,128 @@ def write_pptx(path, slides, customer):
                 text(slide, left + Inches(0.18), top + Inches(0.9), Inches(4), Inches(0.42),
                      block.get("sub") or "", size=12, color=MUTED)
                 top += Inches(1.6)
+            elif kind == "columns":
+                gap = Inches(0.22)
+                half = int((wide - gap) / 2)
+
+                def paint_side(blocks, origin, title):
+                    y = top
+                    if title:
+                        text(slide, origin, y, half, Inches(0.24), title, size=13, bold=True)
+                        y += Inches(0.26)
+                    for piece in blocks or []:
+                        pk = piece.get("type")
+                        if pk == "lede":
+                            text(slide, origin, y, half, Inches(0.42), piece.get("text") or "",
+                                 size=11, color="#333333")
+                            y += Inches(0.46)
+                        elif pk == "bars":
+                            pairs = piece.get("pairs") or []
+                            if not pairs:
+                                continue
+                            peak = max(abs(value) for _, value, _ in pairs) or 1
+                            label_w = Inches(1.65)
+                            bar_max = max(int(Inches(0.4)), int(half - label_w - Inches(0.9)))
+                            for label, value, shown in pairs:
+                                text(slide, origin, y, label_w - Inches(0.05), Inches(0.24),
+                                     str(label)[:20], size=10, align=PP_ALIGN.RIGHT,
+                                     anchor=MSO_ANCHOR.MIDDLE)
+                                length = max(Inches(0.04), int(abs(value) / peak * bar_max))
+                                rect = slide.shapes.add_shape(
+                                    MSO_SHAPE.ROUNDED_RECTANGLE, origin + label_w,
+                                    y + Inches(0.05), length, Inches(0.13))
+                                fill(rect, RED)
+                                text(slide, origin + label_w + length + Inches(0.04), y,
+                                     Inches(0.85), Inches(0.24), shown, size=10, bold=True,
+                                     anchor=MSO_ANCHOR.MIDDLE)
+                                y += Inches(0.24)
+                        elif pk == "vbars":
+                            pairs = piece.get("pairs") or []
+                            if not pairs:
+                                continue
+                            peak = max(value for _, value, _ in pairs) or 1
+                            plot_h = Inches(2.15)
+                            step = half / len(pairs)
+                            bar_w = min(Inches(0.28), int(step * 0.5))
+                            base = y + plot_h
+                            axis = slide.shapes.add_shape(
+                                MSO_SHAPE.RECTANGLE, origin, base, half, Inches(0.012))
+                            fill(axis, "#E6E6E6")
+                            for i, (label, value, _shown) in enumerate(pairs):
+                                bar_h = max(Inches(0.04), int((value / peak) * (plot_h - Inches(0.15))))
+                                x = origin + int(i * step + (step - bar_w) / 2)
+                                rect = slide.shapes.add_shape(
+                                    MSO_SHAPE.RECTANGLE, x, base - bar_h, bar_w, bar_h)
+                                fill(rect, RED)
+                                text(slide, x - Inches(0.06), base + Inches(0.02),
+                                     bar_w + Inches(0.12), Inches(0.2), str(label)[:8],
+                                     size=9, color="#777777", align=PP_ALIGN.CENTER)
+                            y = base + Inches(0.26)
+                        elif pk == "table":
+                            headers = piece.get("headers") or []
+                            rows = piece.get("rows") or []
+                            if not headers:
+                                continue
+                            numeric = set(piece.get("numeric") or [])
+                            bold_rows = set(piece.get("bold") or [])
+                            shape = slide.shapes.add_table(
+                                len(rows) + 1, len(headers), origin, y, half,
+                                Inches(0.24) * (len(rows) + 1))
+                            grid = shape.table
+                            for r in range(len(rows) + 1):
+                                grid.rows[r].height = Inches(0.24)
+                            for c, header in enumerate(headers):
+                                cell = grid.cell(0, c)
+                                cell.text = str(header)
+                                cell.fill.solid()
+                                cell.fill.fore_color.rgb = rgb(INK)
+                                cell.vertical_anchor = MSO_ANCHOR.MIDDLE
+                                for paragraph in cell.text_frame.paragraphs:
+                                    paragraph.font.size = Pt(9)
+                                    paragraph.font.bold = True
+                                    paragraph.font.color.rgb = rgb("#FFFFFF")
+                                    paragraph.font.name = "Calibri"
+                                    paragraph.alignment = PP_ALIGN.RIGHT if c in numeric else PP_ALIGN.LEFT
+                            for r, row in enumerate(rows, start=1):
+                                for c, value in enumerate(row):
+                                    cell = grid.cell(r, c)
+                                    cell.text = str(value)
+                                    cell.fill.solid()
+                                    cell.fill.fore_color.rgb = rgb(
+                                        "#F3F3F3" if (r - 1) in bold_rows else ZEBRA if r % 2 == 0 else "#FFFFFF")
+                                    cell.vertical_anchor = MSO_ANCHOR.MIDDLE
+                                    for paragraph in cell.text_frame.paragraphs:
+                                        paragraph.font.size = Pt(9)
+                                        paragraph.font.bold = (r - 1) in bold_rows
+                                        paragraph.font.color.rgb = rgb(INK)
+                                        paragraph.font.name = "Calibri"
+                                        paragraph.alignment = PP_ALIGN.RIGHT if c in numeric else PP_ALIGN.LEFT
+                            y += Inches(0.24) * (len(rows) + 1) + Inches(0.06)
+                        elif pk == "points":
+                            for item in piece.get("items") or []:
+                                area = item.get("area") or ""
+                                pill = slide.shapes.add_shape(
+                                    MSO_SHAPE.ROUNDED_RECTANGLE, origin, y, Inches(0.9), Inches(0.24))
+                                fill(pill, RED if area in ("Spend", "Trend") else INK)
+                                text(slide, origin, y, Inches(0.9), Inches(0.24), area.upper(),
+                                     size=8, bold=True, color="#FFFFFF", align=PP_ALIGN.CENTER,
+                                     anchor=MSO_ANCHOR.MIDDLE)
+                                text(slide, origin + Inches(0.98), y, half - Inches(0.98), Inches(0.3),
+                                     item.get("text") or "", size=11, anchor=MSO_ANCHOR.MIDDLE)
+                                y += Inches(0.32)
+                    return y
+
+                top = max(
+                    paint_side(block.get("left"), left, block.get("left_title") or ""),
+                    paint_side(block.get("right"), left + half + gap, block.get("right_title") or "")) + Inches(0.06)
             elif kind == "kpis":
                 cards = block.get("cards") or []
-                card_w, card_h, gap = Inches(3.9), Inches(1.15), Inches(0.18)
+                across = min(len(cards), 6) if len(cards) >= 4 else 3
+                gap = Inches(0.12)
+                card_w = int((wide - gap * (max(across, 1) - 1)) / max(across, 1))
+                card_h = Inches(0.92) if across >= 4 else Inches(1.15)
                 for i, card_info in enumerate(cards):
-                    col, row = i % 3, i // 3
+                    col, row = i % across, i // across
                     x = left + col * (card_w + gap)
                     y = top + row * (card_h + gap)
                     card = slide.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, x, y, card_w, card_h)
@@ -641,7 +808,7 @@ def write_pptx(path, slides, customer):
                          card_info.get("value") or "", size=20, bold=True, color=value_color)
                     text(slide, x + Inches(0.14), y + Inches(0.78), card_w - Inches(0.2), Inches(0.28),
                          card_info.get("sub") or "", size=11, color="#888888")
-                rows_n = (len(cards) + 2) // 3
+                rows_n = (len(cards) + across - 1) // max(across, 1)
                 top += rows_n * (card_h + gap)
             elif kind == "points":
                 for item in block.get("items") or []:
