@@ -11,7 +11,7 @@ from collections import defaultdict
 from datetime import date
 from pathlib import Path
 
-from insights import _col, _money_text, _num, _read_csv
+from insights import _col, _date, _money_text, _num, _read_csv
 
 _LOGO_DIR = (Path(__file__).resolve().parent.parent / "cdw-c-2023-logos-dl-all"
              / "cdw-c-2023-logos-dl-png")
@@ -182,7 +182,7 @@ def _talking_points(months, resource_rows, extras, today):
         if cost:
             latest_rows.append((cost, row))
     if latest_rows:
-        cost, row = max(latest_rows)
+        cost, row = max(latest_rows, key=lambda item: item[0])
         points.append(("Spend", f"Largest resource in {latest.label}: "
                                 f"{_short_name(row.get('resource'))} at {_money(cost)}.",
                        "top-resources"))
@@ -419,9 +419,14 @@ def _build_slides(customer, period_label, months, resource_rows, today=None,
     fields, rows = _csv_rows(retirements_csv)
     if rows:
         headers = ["Service", "Feature", "Retirement date", "Resources"]
-        table_rows = [[row.get("Service Name") or "", row.get("Retiring Feature") or "",
-                       row.get("Retirement Date") or "", row.get("# Resources") or ""]
-                      for row in rows]
+        table_rows = []
+        for row in rows:
+            when = row.get("Retirement Date") or ""
+            parsed = _date(when)
+            if parsed and parsed < today:
+                when = f"{parsed.isoformat()} (date passed)"
+            table_rows.append([row.get("Service Name") or "", row.get("Retiring Feature") or "",
+                               when, row.get("# Resources") or ""])
         body = _table(headers, table_rows, numeric={3})
         optional.append(("retirements", "Service retirements", "Health", body, "", [
             {"type": "table", "headers": headers, "rows": table_rows, "numeric": [3]}]))

@@ -14,7 +14,7 @@ Standard library only, like the rest of the app.
 """
 import csv, http.client, json, logging, re, shutil, socket, subprocess, sys, threading, time
 import urllib.error, urllib.parse, urllib.request
-from collections import defaultdict
+from collections import Counter, defaultdict
 from concurrent.futures import CancelledError, ThreadPoolExecutor, as_completed
 from datetime import date
 from pathlib import Path
@@ -23,6 +23,8 @@ ARM = "https://management.azure.com"
 PARTNER_CENTER = "https://api.partnercenter.microsoft.com"
 COST_API_VERSION = "2023-11-01"
 ADVISOR_API_VERSION = "2023-01-01"
+# Metadata retirementDate filters need this version. The recommendations list does not.
+ADVISOR_METADATA_API_VERSION = "2025-01-01"
 SUBSCRIPTIONS_API_VERSION = "2022-12-01"
 RESOURCE_GRAPH_API_VERSION = "2022-10-01"
 RESERVATIONS_API_VERSION = "2022-11-01"
@@ -255,16 +257,22 @@ def _guest_hint(err):
     return ""
 
 
-def sign_in(tenant):
+def sign_in(tenant, via_lighthouse=False):
     """Browser sign-in of the partner account. The customer tenant is selected later.
 
     Logging in with --tenant set to the customer makes Azure treat a CSP partner
     as a guest of that tenant, and the partner access never gets passed across.
+    Lighthouse keeps the sign-in in the partner tenant. The customer subscriptions
+    are the ones that tenant has been delegated.
     """
     normalise_tenant(tenant)
     _use_browser_sign_in()
-    log.info("  Opening Azure sign-in. Choose your partner account; the customer "
-             "tenant is opened with that account next.")
+    if via_lighthouse:
+        log.info("  Opening Azure sign-in. Choose the partner account that holds the "
+                 "Lighthouse delegation for this customer.")
+    else:
+        log.info("  Opening Azure sign-in. Choose your partner account; the customer "
+                 "tenant is opened with that account next.")
     code, _, err = _run_az(["login", "--allow-no-subscriptions"], timeout=600)
     if code != 0:
         raise AzureApiError("Azure sign-in didn't complete." + _guest_hint(err)
@@ -272,10 +280,17 @@ def sign_in(tenant):
 
 
 class Session:
-    """Holds an ARM token for one tenant and refreshes it through the Azure CLI."""
+    """Holds an ARM token and refreshes it through the Azure CLI.
 
-    def __init__(self, tenant):
+    tenant is always the customer. via_lighthouse asks for the partner account's
+    own token instead, because a Lighthouse delegation is visible there and not
+    on a token taken inside the customer tenant.
+    """
+
+    def __init__(self, tenant, via_lighthouse=False):
         self.tenant = normalise_tenant(tenant)
+        self.via_lighthouse = bool(via_lighthouse)
+        self.managing_tenant = None
         self.tenant_id = None
         self.cost_column = "Cost"
         self.cost_type = "ActualCost"
@@ -286,9 +301,20 @@ class Session:
         with self._lock:
             if self._token and time.time() < self._expires - 300:
                 return self._token
-            code, out, err = _run_az(["account", "get-access-token", "--tenant", self.tenant,
-                                      "--resource", ARM + "/"], timeout=120)
+            args = ["account", "get-access-token", "--resource", ARM + "/"]
+            if self.via_lighthouse:
+                if not self.managing_tenant:
+                    raise NotSignedIn("No Lighthouse delegation was found for this customer. "
+                                      "Click Connect again with the customer's tenant ID.")
+                args.extend(["--tenant", self.managing_tenant])
+            else:
+                args.extend(["--tenant", self.tenant])
+            code, out, err = _run_az(args, timeout=120)
             if code != 0:
+                if self.via_lighthouse:
+                    raise NotSignedIn("Not signed in with the partner account that holds the "
+                                      f"Lighthouse delegation ({_last_line(err)}). "
+                                      "Click Connect and sign in with that account.")
                 raise NotSignedIn(f"Not signed in to tenant {self.tenant} ({_last_line(err)}). "
                                   "Click Connect and sign in with your partner account."
                                   + _guest_hint(err))
@@ -726,12 +752,81 @@ def offer_name(quota_id):
     return re.sub(r"(?<=[a-z])(?=[A-Z])", " ", stem).strip()
 
 
+def _cli_accounts():
+    """Every subscription the signed-in account can see, including Lighthouse.
+
+    A token for the CLI's current tenant does not include them. Delegations are
+    held in the partner tenant, and the Azure CLI records the customer on
+    homeTenantId.
+    """
+    code, out, err = _run_az(["account", "list", "--all"], timeout=180)
+    if code != 0:
+        text = (err or "").lower()
+        if any(mark in text for mark in ("az login", "not logged", "please run", "no subscription")):
+            raise NotSignedIn("Not signed in. Click Connect and sign in with the partner "
+                              "account that holds the Lighthouse delegation.")
+        raise AzureApiError("Couldn't list delegated subscriptions (" + _last_line(err) + ").")
+    try:
+        return json.loads(out) or []
+    except ValueError:
+        raise AzureApiError("Azure CLI didn't return a subscription list.")
+
+
+def _lighthouse_subscriptions(customer):
+    """(subscription rows, managing tenant) delegated for this customer.
+
+    The managing tenant is where the delegation is held. Later ARM calls need a
+    token for that tenant, not for the customer and not for whichever tenant
+    the CLI last had selected.
+    """
+    customer = customer.lower()
+    accounts = _cli_accounts()
+    matched, seen = [], set()
+    for account in accounts:
+        if (account.get("homeTenantId") or "").lower() != customer:
+            continue
+        sub_id = (account.get("id") or "").strip()
+        if not sub_id or sub_id.lower() in seen:
+            continue
+        seen.add(sub_id.lower())
+        matched.append(account)
+    if not matched:
+        managers = {(account.get("tenantId") or "").lower() for account in accounts}
+        if customer in managers:
+            raise AzureApiError("That ID is the tenant that holds the Lighthouse delegation. "
+                                "Enter the customer's tenant ID.")
+        return [], None
+    counts = Counter((account.get("tenantId") or "").lower() for account in matched)
+    counts.pop("", None)
+    if not counts:
+        return [], None
+    managing, covered = counts.most_common(1)[0]
+    if len(counts) > 1:
+        log.info("  Lighthouse delegations for this customer come from more than one tenant. "
+                 "Using %s, which covers %d subscription(s).", managing, covered)
+        matched = [account for account in matched
+                   if (account.get("tenantId") or "").lower() == managing]
+    rows = [{"id": account.get("id"),
+             "name": account.get("name") or account.get("id"),
+             "state": account.get("state") or "",
+             "type": ""}
+            for account in matched]
+    return sorted(rows, key=lambda sub: (sub["name"] or "").lower()), managing
+
+
 def list_subscriptions(session):
+    """Subscriptions this token can see for the customer.
+
+    A direct token already belongs to the customer, so keep subscriptions in
+    that same tenant. A Lighthouse token belongs to the partner: the delegated
+    subscriptions still carry the customer's tenant id, and the partner's own
+    subscriptions must be left out.
+    """
     subs = _paged(session, f"/subscriptions?api-version={SUBSCRIPTIONS_API_VERSION}")
-    tenant_id = (session.tenant_id or "").lower()
+    wanted = session.tenant if session.via_lighthouse else (session.tenant_id or "").lower()
     out = []
     for sub in subs:
-        if tenant_id and (sub.get("tenantId") or "").lower() != tenant_id:
+        if wanted and (sub.get("tenantId") or "").lower() != wanted:
             continue
         policies = sub.get("subscriptionPolicies") or {}
         out.append({"id": sub["subscriptionId"],
@@ -741,16 +836,40 @@ def list_subscriptions(session):
     return sorted(out, key=lambda s: s["name"].lower())
 
 
-def connect(tenant, allow_sign_in=True):
-    """Make sure we hold a token for the tenant, signing in if needed."""
+def connect(tenant, allow_sign_in=True, via_lighthouse=False):
+    """Make sure we hold a token, signing in if needed.
+
+    via_lighthouse reads the customer through a delegation on the partner
+    account. The token stays in the partner tenant.
+    """
     _use_browser_sign_in()
-    session = Session(tenant)
+    session = Session(tenant, via_lighthouse=via_lighthouse)
+    if via_lighthouse:
+        try:
+            subs, managing = _lighthouse_subscriptions(session.tenant)
+        except NotSignedIn:
+            if not allow_sign_in:
+                raise
+            sign_in(tenant, via_lighthouse=True)
+            subs, managing = _lighthouse_subscriptions(session.tenant)
+        session.managing_tenant = managing
+        if managing:
+            try:
+                session.token()
+            except NotSignedIn:
+                if not allow_sign_in:
+                    raise
+                sign_in(tenant, via_lighthouse=True)
+                session.token()
+            log.info("  Lighthouse: %d subscription(s) for customer %s through tenant %s",
+                     len(subs), session.tenant, managing)
+        return session, subs
     try:
         session.token()
     except NotSignedIn:
         if not allow_sign_in:
             raise
-        sign_in(tenant)
+        sign_in(tenant, via_lighthouse=via_lighthouse)
         session.token()
     return session, list_subscriptions(session)
 
@@ -1047,24 +1166,34 @@ def _pull_existing_reservations(session):
 
 # ---- service retirements -------------------------------------------------
 
-# Older recommendations carry the subcategory as recommendationControl.
+# A recommendation Advisor has stopped refreshing is left out, unless its
+# retirement date has already passed. Those stay on the report and are marked
+# date passed. Older recommendations carry the subcategory as recommendationControl.
 _RETIREMENT_QUERY = (
     "advisorresources | where type =~ 'microsoft.advisor/recommendations' "
+    "| where isempty(properties.serviceGroupId) "
     "| extend ext = properties.extendedProperties "
     "| where tostring(ext.recommendationSubCategory) =~ 'ServiceUpgradeAndRetirement' "
     "or tostring(ext.recommendationControl) =~ 'ServiceUpgradeAndRetirement' "
+    "| where isempty(properties.tracked) "
     "| extend feature = tostring(ext.retirementFeatureName), "
-    "retireDate = tostring(ext.retirementDate) "
+    "retireDate = tostring(ext.retirementDate), "
+    "typeId = tostring(properties.recommendationTypeId) "
     "| where isnotempty(feature) and feature !~ 'N/A' "
+    "| where (isnotempty(retireDate) and todatetime(retireDate) < startofday(now())) "
+    "or iff(strlen(name) == 36, properties.lastUpdated > ago(1d), "
+    "tostring(properties.platformState) =~ 'New') "
     "| extend rid = tolower(coalesce(tostring(properties.resourceMetadata.resourceId), "
     "tostring(properties.resourceMetadata.ResourceId))) "
-    "| project subscriptionId, rid, feature, retireDate, "
+    "| where isnotempty(rid) "
+    "| project subscriptionId, rid, feature, retireDate, typeId, "
     "impactedField = tostring(properties.impactedField), "
     "impactedValue = tostring(properties.impactedValue), "
     "solution = tostring(properties.shortDescription.solution), "
     "link = tostring(properties.learnMoreLink)")
-_RETIREMENT_LOCATION_JOIN = (
-    " | join kind=leftouter (resources | project rid = tolower(id), location) on rid"
+# Inner join drops a recommendation whose resource no longer exists.
+_RETIREMENT_RESOURCE_JOIN = (
+    " | join kind=inner (resources | project rid = tolower(id), location) on rid"
     " | project-away rid1")
 _SERVICE_NAMES = {
     "microsoft.compute/virtualmachines": "Virtual Machines",
@@ -1105,15 +1234,54 @@ def _retirement_date(value):
     return text[:10] if re.match(r"\d{4}-\d{2}-\d{2}", text) else ""
 
 
-def _pull_retirements(session, subs):
-    """(summary rows, detail rows) shaped like the portal's Service Retirement workbook export."""
+def _retirement_date_passed(value, today):
+    when = _retirement_date(value)
+    return bool(when) and when < today
+
+
+def _published_retirement_types(session):
+    """Recommendation type ids Advisor's retirement catalog still publishes.
+
+    Used to drop a stale recommendation whose date has not passed. A passed
+    date is kept either way. Returns an empty set when the catalog cannot be
+    read, so the caller keeps the rows the query already returned.
+    """
+    filt = urllib.parse.quote(
+        "recommendationSubCategory eq 'ServiceUpgradeAndRetirement' "
+        "and retirementDate ge '2024-01-01'")
+    url = (f"/providers/Microsoft.Advisor/metadata?api-version={ADVISOR_METADATA_API_VERSION}"
+           f"&$expand=ibiza&$filter={filt}")
     try:
-        records = _graph(session, subs, _RETIREMENT_QUERY + _RETIREMENT_LOCATION_JOIN,
+        page = _request(session, "GET", url, what="retirement catalog")
+    except AzureApiError as exc:
+        log.info("  Advisor retirement catalog unavailable (%s). "
+                 "Keeping the recommendations the query returned.", exc)
+        return set()
+    ids = set()
+    for entry in page.get("value") or []:
+        values = (entry.get("properties") or {}).get("supportedValues") or []
+        for item in values:
+            rec_id = (item.get("id") or "").strip().lower()
+            if rec_id:
+                ids.add(rec_id)
+    return ids
+
+
+def _pull_retirements(session, subs):
+    """(summary rows, detail rows) for retirements Advisor is still publishing."""
+    try:
+        records = _graph(session, subs, _RETIREMENT_QUERY + _RETIREMENT_RESOURCE_JOIN,
                          what="service retirements")
     except ApiHttpError as exc:
         if exc.status != 400:
             raise
         records = _graph(session, subs, _RETIREMENT_QUERY, what="service retirements")
+    published = _published_retirement_types(session)
+    if published:
+        today = date.today().isoformat()
+        records = [rec for rec in records
+                   if _retirement_date_passed(rec.get("retireDate"), today)
+                   or (rec.get("typeId") or "").strip().lower() in published]
     names = {s["id"].lower(): s["name"] for s in subs}
     detail, groups = [], {}
     for rec in records:
@@ -1578,14 +1746,16 @@ def _partner_reservation_phrase(items):
     return f"{n} {noun} ({shown})"
 
 
-def _confirm_partner_savings(session, notes):
+def _confirm_partner_savings(session, notes, via_lighthouse=False):
     """When Azure listed no savings plans, ask Partner Center if any were purchased.
 
     Returns the plans found, or None when Partner Center itself could not be asked.
     None found is a finished check: the caller leaves the step done. Plans found,
     or a check that could not run, are written into the report notes.
+    via_lighthouse means the Azure list was not called. A partner-tenant token
+    would return the partner's own plans, and Lighthouse does not delegate them.
     """
-    customer = session.tenant_id or session.tenant
+    customer = session.tenant
     log.info("  Checking Partner Center for savings plans on this customer...")
     try:
         bought = list_partner_savings_plans(session, customer)
@@ -1595,12 +1765,22 @@ def _confirm_partner_savings(session, notes):
         raise
     except AzureApiError as exc:
         log.info("  Partner Center check couldn't run (%s).", _status_error(exc))
-        notes.append("Savings plans: Azure listed none, and Partner Center could not confirm "
-                     f"whether this customer has any ({_status_error(exc)}).")
+        if via_lighthouse:
+            notes.append("Savings plans: Lighthouse cannot read them, and Partner Center could "
+                         "not confirm whether this customer has any "
+                         f"({_status_error(exc)}).")
+        else:
+            notes.append("Savings plans: Azure listed none, and Partner Center could not confirm "
+                         f"whether this customer has any ({_status_error(exc)}).")
         return None
     labels = [_partner_plan_label(item) for item in bought]
     log.info("  Partner Center savings plans: %d", len(bought))
-    if bought:
+    if bought and via_lighthouse:
+        notes.append("Savings plans: Partner Center shows "
+                     f"{_partner_plan_phrase(labels)} for this customer. Lighthouse does not "
+                     "delegate savings plans, so utilization was not read and the health tab "
+                     "was left out.")
+    elif bought:
         pronoun = "it" if len(bought) == 1 else "them"
         notes.append("Savings plans: Partner Center shows "
                      f"{_partner_plan_phrase(labels)} for this customer, but Azure did not "
@@ -1611,13 +1791,15 @@ def _confirm_partner_savings(session, notes):
     return bought
 
 
-def _confirm_partner_reservations(session, notes):
+def _confirm_partner_reservations(session, notes, via_lighthouse=False):
     """When Azure listed no reservations, ask Partner Center if any were purchased.
 
     Returns the reservations found, or None when Partner Center could not be asked.
     None found is a finished check: the caller leaves the step done.
+    via_lighthouse means the Azure list was not called. A partner-tenant token
+    would return the partner's own reservations.
     """
-    customer = session.tenant_id or session.tenant
+    customer = session.tenant
     log.info("  Checking Partner Center for reservations on this customer...")
     try:
         bought = list_partner_reservations(session, customer)
@@ -1627,11 +1809,21 @@ def _confirm_partner_reservations(session, notes):
         raise
     except AzureApiError as exc:
         log.info("  Partner Center check couldn't run (%s).", _status_error(exc))
-        notes.append("Reservations: Azure listed none, and Partner Center could not confirm "
-                     f"whether this customer has any ({_status_error(exc)}).")
+        if via_lighthouse:
+            notes.append("Reservations: Lighthouse cannot read them, and Partner Center could "
+                         "not confirm whether this customer has any "
+                         f"({_status_error(exc)}).")
+        else:
+            notes.append("Reservations: Azure listed none, and Partner Center could not confirm "
+                         f"whether this customer has any ({_status_error(exc)}).")
         return None
     log.info("  Partner Center reservations: %d", len(bought))
-    if bought:
+    if bought and via_lighthouse:
+        notes.append("Reservations: Partner Center shows "
+                     f"{_partner_reservation_phrase(bought)} for this customer. Lighthouse does "
+                     "not delegate reservations, so utilization was not read and current "
+                     "coverage is left off the VM Reservations tab.")
+    elif bought:
         pronoun = "it" if len(bought) == 1 else "them"
         notes.append("Reservations: Partner Center shows "
                      f"{_partner_reservation_phrase(bought)} for this customer, but Azure did not "
@@ -1780,7 +1972,7 @@ def pull_tenant(tenant, start, end, out_dir, include_advisor=True, include_vms=T
                 cost_type="ActualCost", tag_key=None, include_waste=True,
                 include_hybrid_benefit=True, include_forecast=True, include_budgets=True,
                 include_savings_plans=True, include_advisor_score=True, required_tags=None,
-                cancel=None, on_status=None):
+                via_lighthouse=False, cancel=None, on_status=None):
     """Pull every subscription in a tenant and write upload-compatible CSVs.
 
     subscription_ids limits the pull to those subscriptions (None = all).
@@ -1797,7 +1989,7 @@ def pull_tenant(tenant, start, end, out_dir, include_advisor=True, include_vms=T
         raise AzureApiError(f"Choose at most {MAX_MONTHS_TOTAL} months.")
     if cost_type not in COST_TYPES:
         raise AzureApiError(f"Unknown cost view: {cost_type}")
-    session, subs = connect(tenant, allow_sign_in=False)
+    session, subs = connect(tenant, allow_sign_in=False, via_lighthouse=via_lighthouse)
     session.cancel = cancel
     session.on_status = on_status
     session.status_label = ""
@@ -1807,10 +1999,15 @@ def pull_tenant(tenant, start, end, out_dir, include_advisor=True, include_vms=T
         wanted = {s.lower() for s in subscription_ids}
         subs = [s for s in subs if s["id"].lower() in wanted]
     if not subs:
+        if session.via_lighthouse:
+            raise AzureApiError("No subscriptions are delegated through Lighthouse for customer "
+                                f"tenant {tenant}. Confirm the registration includes them and "
+                                "that this account can see them.")
         raise AzureApiError(f"No subscriptions are selected or visible in tenant {tenant} for "
                             "the signed-in account.")
     chunks = list(_chunks(start, end))
-    log.info("  Azure tenant %s: %d subscription(s), %d month(s), %s", session.tenant_id,
+    access = " through Lighthouse" if session.via_lighthouse else ""
+    log.info("  Azure tenant %s%s: %d subscription(s), %d month(s), %s", session.tenant, access,
              len(subs), months, "amortized" if cost_type == "AmortizedCost" else "actual cost")
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -1954,19 +2151,28 @@ def pull_tenant(tenant, start, end, out_dir, include_advisor=True, include_vms=T
             progress.phase("reservations")
             with _RunPhase(session, "Reservations") as phase:
                 try:
-                    existing = _pull_existing_reservations(session)
-                    log.info("  Existing reservations: %d", len(existing))
-                    if existing:
-                        result["existing_csv"] = _write_csv(out_dir / "azure_existing_reservations.csv",
-                                                            EXISTING_RI_COLUMNS, existing)
-                    elif _confirm_partner_reservations(session, notes):
-                        phase.skip()
+                    if session.via_lighthouse:
+                        log.info("  Reservations are not delegated through Lighthouse. "
+                                 "Asking Partner Center...")
+                        bought = _confirm_partner_reservations(session, notes, via_lighthouse=True)
+                        if bought is None or bought:
+                            phase.skip()
+                    else:
+                        existing = _pull_existing_reservations(session)
+                        log.info("  Existing reservations: %d", len(existing))
+                        if existing:
+                            result["existing_csv"] = _write_csv(
+                                out_dir / "azure_existing_reservations.csv",
+                                EXISTING_RI_COLUMNS, existing)
+                        elif _confirm_partner_reservations(session, notes):
+                            phase.skip()
                 except NotSignedIn:
                     raise
                 except AzureApiError as exc:
-                    if getattr(exc, "status", None) in (401, 403):
+                    if session.via_lighthouse or getattr(exc, "status", None) in (401, 403):
                         # Partner Center confirming none is a finished check, not a missing role.
-                        bought = _confirm_partner_reservations(session, notes)
+                        bought = _confirm_partner_reservations(
+                            session, notes, via_lighthouse=session.via_lighthouse)
                         if bought is None or bought:
                             phase.skip()
                     else:
@@ -2064,13 +2270,20 @@ def pull_tenant(tenant, start, end, out_dir, include_advisor=True, include_vms=T
             progress.phase("savings plans")
             with _RunPhase(session, "Savings plans") as phase:
                 try:
-                    plans = _pull_savings_plans(session)
-                    log.info("  Savings plans: %d", len(plans))
-                    if plans:
-                        result["savings_plans_csv"] = _write_csv(out_dir / "azure_savings_plans.csv",
-                                                                 SAVINGS_PLAN_COLUMNS, plans)
-                    elif _confirm_partner_savings(session, notes):
-                        phase.skip()
+                    if session.via_lighthouse:
+                        log.info("  Savings plans are not delegated through Lighthouse. "
+                                 "Asking Partner Center...")
+                        bought = _confirm_partner_savings(session, notes, via_lighthouse=True)
+                        if bought is None or bought:
+                            phase.skip()
+                    else:
+                        plans = _pull_savings_plans(session)
+                        log.info("  Savings plans: %d", len(plans))
+                        if plans:
+                            result["savings_plans_csv"] = _write_csv(
+                                out_dir / "azure_savings_plans.csv", SAVINGS_PLAN_COLUMNS, plans)
+                        elif _confirm_partner_savings(session, notes):
+                            phase.skip()
                 except NotSignedIn:
                     raise
                 except AzureApiError as exc:

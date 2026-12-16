@@ -315,8 +315,8 @@ def parse_existing_reservations(csv_path):
         if not sku or not region:
             continue
         status = (row.get(status_col) or "").strip() if status_col else ""
-        # Skip expired or non-active reservations
-        if status and status.lower() not in ("succeeded", "active", "pending"):
+        # Expiring is still in force; Azure uses it for the renewal window.
+        if status and status.lower() not in ("succeeded", "active", "pending", "expiring"):
             continue
         res_type = (row.get(type_col) or "").strip() if type_col else ""
         name = (row.get(name_col) or "").strip() if name_col else ""

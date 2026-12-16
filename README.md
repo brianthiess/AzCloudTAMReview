@@ -92,6 +92,8 @@ Before the first pull for a CSP customer:
 - Reservations Reader, or Owner on each reservation, is what reads reservation utilization when reservations exist.
 - Owner or Reader on each savings plan is what reads savings-plan utilization when plans exist. Subscription Owner does not include that. Reservations Reader does not list savings plans.
 
+For a CSP customer that will not assign those roles, tick **Access through Azure Lighthouse** before Connect. The pull stays in your tenant and uses the subscriptions delegated for that customer. The delegated roles still need Cost Management Reader for costs and Reader for resources. Savings plan and reservation utilization are not delegated, so those tabs are left out and Partner Center is asked only whether any were purchased.
+
 On Cost data, choose **Pull costs straight from the customer's Azure tenant**, enter the tenant ID (a GUID, not a domain name), and click Connect. Sign in with the partner account. The default period is the last 12 full months, up to 37.
 
 On Azure scope, untick any subscriptions to leave out. Actual cost shows reservation purchases in the month they were bought. Amortized cost spreads them over the usage they cover.

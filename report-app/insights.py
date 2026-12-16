@@ -183,8 +183,14 @@ def _health_flags(util, expires, today):
 
 
 def _active(status):
+    """A commitment that is still in force.
+
+    Azure reports a reservation or savings plan as Expiring while it is still
+    active and within its renewal window. Those are the ones the health tab
+    exists to surface. Expired and cancelled ones are left out.
+    """
     status = (status or "").strip().lower()
-    return status in ("succeeded", "active", "pending", "")
+    return status in ("succeeded", "active", "pending", "expiring", "")
 
 
 def _reservation_items(existing_csv, today):
@@ -648,16 +654,28 @@ def _advisor_savings(advisor_csv):
 
 
 def _upcoming_retirements(retirements_csv, today):
+    """(upcoming features, upcoming resources, passed features, passed resources).
+
+    Upcoming is a date in the next 12 months. Passed is a date already gone;
+    those rows stay in the report and are counted here so the summary can say so.
+    """
     fields, rows = _read_csv(retirements_csv)
     date_c = _col(fields, "Retirement Date", "Retirement date")
     count_c = _col(fields, "# Resources", "Resources", "Resource count")
-    features, resources = 0, 0
+    features, resources, passed, passed_resources = 0, 0, 0, 0
     for r in rows:
         when = _date(r.get(date_c)) if date_c else None
-        if when and 0 <= (when - today).days <= 365:
+        if not when:
+            continue
+        count = int(_num(r.get(count_c)) or 0) if count_c else 0
+        days = (when - today).days
+        if days < 0:
+            passed += 1
+            passed_resources += count
+        elif days <= 365:
             features += 1
-            resources += int(_num(r.get(count_c)) or 0) if count_c else 0
-    return features, resources
+            resources += count
+    return features, resources, passed, passed_resources
 
 
 def add_executive_summary_sheet(wb, months, resource_rows, inputs, config=None, top_n=TOP_N,
@@ -756,7 +774,13 @@ def add_executive_summary_sheet(wb, months, resource_rows, inputs, config=None, 
                                       f"{UNDER_USED_PCT}% used, {expiring} expiring within "
                                       f"{EXPIRING_DAYS} days.", "Savings Plan Health"))
 
-    features, affected = _upcoming_retirements(inputs.get("retirements_csv"), today)
+    features, affected, passed, passed_resources = _upcoming_retirements(
+        inputs.get("retirements_csv"), today)
+    if passed:
+        points.append(("Risk", f"{passed} service retirement(s) with the date passed"
+                               + (f", still listing {passed_resources} resource(s)."
+                                  if passed_resources else "."),
+                       "Service Retirements"))
     if features:
         points.append(("Risk", f"{features} service retirement(s) in the next 12 months"
                                + (f", affecting {affected} resource(s)." if affected else "."),

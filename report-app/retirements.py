@@ -193,7 +193,7 @@ def parse_retirements(csv_path):
             status = "Unknown"
             urgency = "normal"
         elif days_until < 0:
-            status = "RETIRED"
+            status = "Date passed"
             urgency = "urgent"
         elif days_until < URGENT_DAYS:
             status = f"< {URGENT_DAYS} days"
@@ -311,7 +311,7 @@ def _classify_summary(items):
 def _build_callout_text(summary):
     parts = []
     if summary["past_due_count"] > 0:
-        parts.append(f"{summary['past_due_count']} retirements past due "
+        parts.append(f"{summary['past_due_count']} retirement(s) with the date passed "
                      f"({summary['past_due_resources']} resources affected)")
     if summary["urgent_count"] > 0:
         parts.append(f"{summary['urgent_count']} upcoming in 90 days "
@@ -425,7 +425,7 @@ def _write_retirements_to_sheet(ws, customer_name, report_date,
     ws.column_dimensions["B"].width = 38  # Feature
     ws.column_dimensions["C"].width = 14  # Date
     ws.column_dimensions["D"].width = 10  # Days Until
-    ws.column_dimensions["E"].width = 14  # Status
+    ws.column_dimensions["E"].width = 16  # Status
     ws.column_dimensions["F"].width = 12  # # Resources
     ws.column_dimensions["G"].width = 80  # Actions
 
@@ -520,6 +520,8 @@ def _write_detail_to_sheet(ws, customer_name, feature, resources, style):
         row_font = normal_font
 
     date_str = retire_date.strftime("%Y-%m-%d") if retire_date else "unknown"
+    if days_until is not None and days_until < 0:
+        date_str = f"{date_str} (date passed)"
     days_str = str(days_until) if days_until is not None else "?"
 
     # Row 1: Title
@@ -573,7 +575,7 @@ def _write_detail_to_sheet(ws, customer_name, feature, resources, style):
         ws.cell(row=r, column=6, value=d_str).font = row_font
         ws.cell(row=r, column=6).alignment = center
         du = res.get("days_until")
-        du_str = str(du) if du is not None else ""
+        du_str = "Date passed" if du is not None and du < 0 else (str(du) if du is not None else "")
         ws.cell(row=r, column=7, value=du_str).font = row_font
         ws.cell(row=r, column=7).alignment = center
         ws.cell(row=r, column=8, value=res.get("action", "")).font = row_font
@@ -590,7 +592,7 @@ def _write_detail_to_sheet(ws, customer_name, feature, resources, style):
     ws.column_dimensions["D"].width = 12
     ws.column_dimensions["E"].width = 30
     ws.column_dimensions["F"].width = 14
-    ws.column_dimensions["G"].width = 10
+    ws.column_dimensions["G"].width = 14
     ws.column_dimensions["H"].width = 60
 
     ws.sheet_view.showGridLines = False

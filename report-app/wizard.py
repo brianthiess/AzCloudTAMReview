@@ -180,8 +180,8 @@ TAB_HELP = {
         "cadences. Needs an Azure pull.",
     "retirements":
         "Azure features that are retiring, the date, and how many resources are affected. "
-        "A tab for each feature follows, listing those resources. Use it to raise a "
-        "retirement that will break a workload before the feature is switched off.",
+        "A tab for each feature follows, listing those resources. A retirement whose "
+        "date has passed stays on the list and is marked date passed.",
 }
 TYPE_HELP = {
     "Savings Plans":
@@ -451,7 +451,9 @@ class Wizard:
         self.cloud_source = tk.StringVar(value=SOURCE_CHOICES[0][0])
         self.detected = tk.StringVar()
         self.tenant = tk.StringVar()
+        self.via_lighthouse = tk.BooleanVar(value=False)
         self.connected_tenant = None
+        self.connected_lighthouse = False
         self.connect_status = tk.StringVar(value="Not connected yet.")
         self.months = _month_choices()
         start, end = self.api.default_period()
@@ -615,7 +617,8 @@ class Wizard:
 
     def _profile_snapshot(self, p):
         return {"mode": p["mode"], "cloud_source": self.cloud_source.get(),
-                "tenant": p["tenant"], "excluded_subs": sorted(self.excluded_subs),
+                "tenant": p["tenant"], "via_lighthouse": p["via_lighthouse"],
+                "excluded_subs": sorted(self.excluded_subs),
                 "cost_type": p["cost_type"], "tag_key": p["tag_key"],
                 "required_tags": (p["required_tags"] if p["mode"] == "azure"
                                   else self.required_tags),
@@ -634,6 +637,10 @@ class Wizard:
         if prof.get("cloud_source") in [label for label, _ in SOURCE_CHOICES]:
             self.cloud_source.set(prof["cloud_source"])
         self.tenant.set(prof.get("tenant", ""))
+        self.via_lighthouse.set(bool(prof.get("via_lighthouse")))
+        if (self.connected_tenant and
+                self.connected_lighthouse != self.via_lighthouse.get()):
+            self._reset_connection()
         self.excluded_subs = set(prof.get("excluded_subs") or [])
         if self.subs:
             self._apply_sub_choice()
@@ -715,9 +722,16 @@ class Wizard:
         self.connect_label = ttk.Label(self.azure_frame, textvariable=self.connect_status,
                                        wraplength=560, justify="left")
         self.connect_label.grid(row=3, column=0, sticky="w", pady=(10, 4))
+        ttk.Checkbutton(self.azure_frame, text="Access through Azure Lighthouse",
+                        variable=self.via_lighthouse,
+                        command=self._lighthouse_changed).grid(row=4, column=0, sticky="w")
+        self._hint(self.azure_frame, "For a CSP customer that has not assigned roles on their "
+                   "subscriptions. Connect stays in your tenant and lists only the subscriptions "
+                   "delegated for this customer. Savings plan and reservation utilization cannot "
+                   "be read this way.", row=5, column=0, pady=(2, 0))
 
         months = ttk.Frame(self.azure_frame)
-        months.grid(row=5, column=0, sticky="w", pady=(12, 0))
+        months.grid(row=6, column=0, sticky="w", pady=(12, 0))
         labels = [label for label, _ in self.months]
         ttk.Label(months, text="From").grid(row=0, column=0, sticky="w")
         ttk.Combobox(months, textvariable=self.start_month, values=labels, state="readonly",
@@ -727,9 +741,10 @@ class Wizard:
                      width=20).grid(row=0, column=3, padx=(6, 0))
         self._hint(self.azure_frame, "Costs are at the pay-as-you-go rates the customer sees in "
                    "their own portal (not the partner invoice). Advisor recommendations, the VM "
-                   "list, reservations, retirements, idle resources, forecast and budgets are "
-                   "pulled too, so no extra files are needed. You choose the subscriptions on the "
-                   "next step.", row=6, column=0, pady=(8, 0))
+                   "list, retirements, idle resources, forecast and budgets are pulled too. "
+                   "Reservations and savings plans are included when this account can read them "
+                   "in the customer tenant. You choose the subscriptions on the next step.",
+                   row=7, column=0, pady=(8, 0))
         return page
 
     def _month_label(self, ym):
@@ -781,17 +796,27 @@ class Wizard:
                             foreground="#FFFFFF" if on else SIDE_FG,
                             font=self.font_bold if on else self.font_base)
 
+    def _reset_connection(self):
+        self.connected_tenant = None
+        self.connected_lighthouse = False
+        self.subs = []
+        self._clear_subs()
+        self.tag_box.configure(values=[NO_TAG])
+        self.tag_key.set(NO_TAG)
+        self.tag_keys = []
+        self.req_list.delete(0, "end")
+        self.tag_status.configure(text="")
+        self._set_connect_status("Not connected yet.", "")
+
     def _tenant_changed(self):
         if self.connected_tenant and self.tenant.get().strip() != self.connected_tenant:
-            self.connected_tenant = None
-            self.subs = []
-            self._clear_subs()
-            self.tag_box.configure(values=[NO_TAG])
-            self.tag_key.set(NO_TAG)
-            self.tag_keys = []
-            self.req_list.delete(0, "end")
-            self.tag_status.configure(text="")
-            self._set_connect_status("Not connected yet.", "")
+            self._reset_connection()
+
+    def _lighthouse_changed(self):
+        if self.connected_tenant and self.via_lighthouse.get() != self.connected_lighthouse:
+            self._reset_connection()
+            self._set_connect_status("Click Connect again. Lighthouse uses your tenant, "
+                                     "not a sign-in inside the customer's.", "")
 
     def _set_connect_status(self, text, kind):
         self.connect_status.set(text)
@@ -808,9 +833,10 @@ class Wizard:
         self._set_connect_status("Connecting... finish the sign-in in your browser if a window opens.", "")
 
         def work():
+            via = self.via_lighthouse.get()
             try:
-                session, subs = self.api.connect(tenant)
-                self.events.put(("connected", tenant, subs))
+                session, subs = self.api.connect(tenant, via_lighthouse=via)
+                self.events.put(("connected", tenant, subs, via))
             except ValueError as exc:
                 self.events.put(("connect_failed", str(exc)))
                 return
@@ -1249,7 +1275,8 @@ class Wizard:
         lines = [f"Customer:  {self.customer.get().strip()}"]
         azure = self.mode.get() == "azure"
         if azure:
-            lines.append(f"Cost data:  Azure tenant {self.tenant.get().strip()}, "
+            access = " through Lighthouse" if self.via_lighthouse.get() else ""
+            lines.append(f"Cost data:  Azure tenant {self.tenant.get().strip()}{access}, "
                          f"{self.start_month.get()} to {self.end_month.get()} "
                          f"({len(self._selected_subs())} of {len(self.subs)} subscriptions)")
             lines.append("Cost view:  " + self.cost_view.get().split(" - ")[0])
@@ -1521,8 +1548,8 @@ class Wizard:
                 self.api.normalise_tenant(tenant)
             except ValueError as exc:
                 return str(exc)
-            if self.connected_tenant != tenant:
-                return "Click Connect to sign in to this tenant first."
+            if self.connected_tenant != tenant or self.connected_lighthouse != self.via_lighthouse.get():
+                return "Click Connect to sign in for this tenant and access first."
             start, end = self._month_value(self.start_month.get()), self._month_value(self.end_month.get())
             if start > end:
                 return "The From month must be on or before the To month."
@@ -1618,6 +1645,7 @@ class Wizard:
             "cost_file": self.cost_file.get().strip(),
             "cloud_source": self._source_value(),
             "tenant": self.tenant.get().strip(),
+            "via_lighthouse": self.via_lighthouse.get(),
             "start": "%04d-%02d" % self._month_value(self.start_month.get()),
             "end": "%04d-%02d" % self._month_value(self.end_month.get()),
             "extras": list(self.extra_files) if self.mode.get() == "file" else [],
@@ -1668,7 +1696,8 @@ class Wizard:
             if p["mode"] == "azure":
                 form.update(tenant_id=p["tenant"], start_month=p["start"], end_month=p["end"],
                             cost_type=p["cost_type"], tag_key=p["tag_key"],
-                            required_tags=",".join(p["required_tags"]))
+                            required_tags=",".join(p["required_tags"]),
+                            lighthouse="true" if p["via_lighthouse"] else "false")
                 if p["subscription_ids"] is not None:
                     form["subscription_ids"] = ",".join(p["subscription_ids"])
                 builder = self.server.build_report_from_azure
@@ -1766,9 +1795,9 @@ class Wizard:
             pass
         self.root.after(100, self._poll)
 
-    def _on_connected(self, tenant, subs):
+    def _on_connected(self, tenant, subs, via_lighthouse=False):
         self.connect_btn.configure(state="normal")
-        if tenant != self.tenant.get().strip():
+        if tenant != self.tenant.get().strip() or via_lighthouse != self.via_lighthouse.get():
             return
         self.subs = subs
         self._clear_subs()
@@ -1779,10 +1808,21 @@ class Wizard:
         self._apply_sub_choice()
         if subs:
             self.connected_tenant = tenant
+            self.connected_lighthouse = via_lighthouse
             self.tag_status.configure(text="Loading tags...")
-            self._set_connect_status(f"Connected - {len(subs)} subscription"
-                                     f"{'' if len(subs) == 1 else 's'} found. You choose which "
-                                     "to include on the next step.", "ok")
+            if via_lighthouse:
+                self._set_connect_status(
+                    f"Connected through Lighthouse - {len(subs)} delegated subscription"
+                    f"{'' if len(subs) == 1 else 's'}. You choose which to include "
+                    "on the next step.", "ok")
+            else:
+                self._set_connect_status(f"Connected - {len(subs)} subscription"
+                                         f"{'' if len(subs) == 1 else 's'} found. You choose which "
+                                         "to include on the next step.", "ok")
+        elif via_lighthouse:
+            self._set_connect_status("Connected, but no subscriptions are delegated through "
+                                     "Lighthouse for this customer. Check the registration.",
+                                     "error")
         else:
             self._set_connect_status("Connected, but no subscriptions are visible to your account "
                                      "in this tenant. Check your access.", "error")

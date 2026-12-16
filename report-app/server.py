@@ -329,6 +329,7 @@ def build_report_from_azure(form, files, tmp_path, cancel=None, on_status=None):
         include_savings_plans=wants("savings_plans"),
         include_advisor_score=wants("advisor_score"),
         required_tags=_form_list(form, "required_tags") if wants("tag_compliance") else None,
+        via_lighthouse=str(form.get("lighthouse", "")).lower() in ("true", "1", "yes", "on"),
         cancel=cancel, on_status=on_status)
     source = tmp_path / f"{_safe_customer_filename(customer)} Pivot.xlsx"
     log.info("  Preparing the cost workbook...")
@@ -413,11 +414,16 @@ class Handler(BaseHTTPRequestHandler):
         try:
             length = int(self.headers.get("Content-Length") or 0)
             body = json.loads(self.rfile.read(length) or b"{}")
-            session, subs = azure_api.connect(body.get("tenant_id"))
-            log.info("  Connected to tenant %s: %d subscription(s)", session.tenant_id, len(subs))
+            raw = body.get("lighthouse")
+            via = raw is True or str(raw or "").lower() in ("true", "1", "yes", "on")
+            session, subs = azure_api.connect(body.get("tenant_id"), via_lighthouse=via)
+            log.info("  Connected to tenant %s: %d subscription(s)%s", session.tenant, len(subs),
+                     " through Lighthouse" if session.via_lighthouse else "")
             start, end = azure_api.default_period()
-            self._send_json(200,{"ok":True,"tenant_id":session.tenant_id,"subscriptions":subs,
-                                 "default_start":"%04d-%02d" % start,"default_end":"%04d-%02d" % end})
+            self._send_json(200, {"ok": True, "tenant_id": session.tenant, "subscriptions": subs,
+                                 "lighthouse": session.via_lighthouse,
+                                 "default_start": "%04d-%02d" % start,
+                                 "default_end": "%04d-%02d" % end})
         except ValueError as exc: log.warning("  %s",exc); self._send_json(200,{"ok":False,"message":str(exc)})
         except Exception as exc:
             log.error("  Azure connect failed: %s\n%s",exc,traceback.format_exc())

@@ -260,6 +260,10 @@
                             <button type="button" id="connectBtn" class="small">Connect</button>
                         </div>
                         <span class="hint">Signs in with the Azure CLI. A browser window opens the first time for each tenant.</span>
+                        <label class="hint" for="lighthouse">
+                            <input type="checkbox" id="lighthouse">
+                            Access through Azure Lighthouse, for a customer that has not assigned roles on their subscriptions
+                        </label>
                         <div id="connectStatus" class="connect-status"></div>
                     </div>
                     <div class="inline-row">
@@ -465,6 +469,7 @@ dropzone.addEventListener("drop", e => {
 const fileSection = document.getElementById("fileSection");
 const azureSection = document.getElementById("azureSection");
 const tenantInput = document.getElementById("tenantId");
+const lighthouseInput = document.getElementById("lighthouse");
 const connectBtn = document.getElementById("connectBtn");
 const connectStatus = document.getElementById("connectStatus");
 const startMonth = document.getElementById("startMonth");
@@ -503,7 +508,7 @@ connectBtn.addEventListener("click", async () => {
         const res = await fetch("/azure/connect", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ tenant_id: tenant })
+            body: JSON.stringify({ tenant_id: tenant, lighthouse: lighthouseInput.checked })
         });
         const data = await res.json();
         if (!data.ok) { setConnectStatus("error", "&#9888;&nbsp; " + escapeHtml(data.message)); return; }
@@ -514,10 +519,15 @@ connectBtn.addEventListener("click", async () => {
             (s.id ? " &mdash; " + escapeHtml(s.id) : "") +
             (s.state && s.state !== "Enabled" ? " (" + escapeHtml(s.state) + ")" : "") + "</li>").join("");
         const more = subs.length > 12 ? "<li>&hellip; and " + (subs.length - 12) + " more</li>" : "";
+        const via = lighthouseInput.checked;
+        const empty = via
+            ? " &mdash; no subscriptions are delegated through Lighthouse for this customer."
+            : " &mdash; check your access to this tenant.";
         setConnectStatus(subs.length ? "ok" : "error",
-            (subs.length ? "&#10003;&nbsp; Connected &mdash; " : "&#9888;&nbsp; Connected, but ") +
+            (subs.length ? "&#10003;&nbsp; Connected" + (via ? " through Lighthouse" : "") + " &mdash; "
+                         : "&#9888;&nbsp; Connected, but ") +
             subs.length + " subscription" + (subs.length === 1 ? "" : "s") + " visible" +
-            (subs.length ? ":" : " &mdash; check your access to this tenant.") +
+            (subs.length ? ":" : empty) +
             (list ? "<ul>" + list + more + "</ul>" : ""));
     } catch (err) {
         setConnectStatus("error", "&#9888;&nbsp; Couldn't reach the report generator.");
@@ -569,6 +579,7 @@ form.addEventListener("submit", async (e) => {
     formData.append("customer_name", customerName);
     if (fromAzure) {
         formData.append("tenant_id", tenantInput.value.trim());
+        formData.append("lighthouse", lighthouseInput.checked ? "true" : "false");
         formData.append("start_month", startMonth.value);
         formData.append("end_month", endMonth.value);
     } else {
